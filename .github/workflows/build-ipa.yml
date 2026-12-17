@@ -24,7 +24,7 @@ jobs:
     name: Build unsigned SFI IPA
     # 上游用 xcode-27 标签；这里用 macos-latest（最新 Mac 镜像）。
     # 若编译因 Xcode 版本报错，把这里改成 xcode-27 再试。
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
       # 核心版本：客户端源码为 2026-12-17 的 sing-box-for-apple（已 bump 1.15.0-beta.1），
