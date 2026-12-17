@@ -1,0 +1,609 @@
+#if os(iOS)
+    import Libbox
+    import Library
+    import NetworkExtension
+    import Perception
+    import SwiftUI
+
+    /// 简洁首页（自签版新增）：一屏说清连没连、走哪个出口、延迟多少。
+    /// 数据全部复用现有环境对象与 ViewModel，不新增核心逻辑：
+    /// - 开关/状态：ExtensionEnvironments.extensionProfile（ExtensionProfile.start/stop）
+    /// - 节点/切换/测速：GroupListViewModel + environments.commandClient.groups
+    /// - 速率：environments.commandClient.status（Libbox StatusMessage）
+    /// - 模式：environments.commandClient.clashMode / clashModeList（配置里有 clash 模式才显示）
+    @MainActor
+    public struct SimpleHomeView: View {
+        @Environment(\.scenePhase) private var scenePhase
+        @EnvironmentModel private var environments: ExtensionEnvironments
+        @StateModel private var groupViewModel = GroupListViewModel()
+        // 复用原仪表盘的 ViewModel 加载配置列表（负责设置 environments.emptyProfiles）
+        @StateModel private var dashboardViewModel = DashboardViewModel()
+        @State private var alert: AlertState?
+        @State private var isStarting = false
+        @State private var clashMode = ""
+        /// 已展开的节点分组（默认全部收起，只显示当前节点一行）
+        @State private var expandedGroups: Set<String> = []
+
+        public init() {}
+
+        public var body: some View {
+            WithPerceptionTracking {
+                @Bindable var environments = environments
+                Group {
+                    if environments.remoteServer != nil {
+                        // 远程控制模式仍用原仪表盘，不改变原有行为
+                        DashboardView()
+                    } else {
+                        homeContent
+                            .alert($groupViewModel.alert)
+                    }
+                }
+                .alert($alert)
+                .sheet(item: $environments.pendingImportRemoteProfile) { request in
+                    NavigationSheet(title: "Import Profile", onDismiss: {
+                        environments.profileUpdate.send()
+                    }, content: {
+                        NewProfileView(.init(name: request.name, url: request.url))
+                            .environmentModel(environments)
+                    })
+                    .environment(\.tabBottomInset, 0)
+                }
+                .onAppear {
+                    groupViewModel.connect()
+                    environments.connect()
+                    clashMode = environments.commandClient.clashMode
+                    dashboardViewModel.setEnvironments(environments)
+                    Task {
+                        await dashboardViewModel.reload()
+                    }
+                }
+                .onReceive(environments.profileUpdate) { _ in
+                    Task {
+                        await dashboardViewModel.reload()
+                    }
+                }
+                .onChangeCompat(of: scenePhase) { phase in
+                    guard phase == .active else { return }
+                    environments.connect()
+                }
+                .onChangeCompat(of: environments.extensionProfile?.status) { status in
+                    if isStarting {
+                        if status == .disconnected {
+                            isStarting = false
+                        } else if status?.isConnectedStrict == true {
+                            isStarting = false
+                            environments.commandClient.connect()
+                        }
+                    }
+                    if status?.isConnected == true {
+                        environments.connect()
+                    }
+                }
+                .onChangeCompat(of: environments.commandClient.clashMode) { newValue in
+                    clashMode = newValue
+                }
+                .task {
+                    for await groups in Perceptions({ environments.commandClient.groups }) {
+                        groupViewModel.setGroups(groups)
+                    }
+                }
+            }
+        }
+
+        // MARK: - 状态推导
+
+        private var profile: ExtensionProfile? {
+            environments.extensionProfile
+        }
+
+        private var status: NEVPNStatus? {
+            profile?.status
+        }
+
+        private var isConnected: Bool {
+            status?.isConnectedStrict == true
+        }
+
+        private var isBusy: Bool {
+            status == .connecting || status == .disconnecting || status == .reasserting
+        }
+
+        /// 当前出口：第一个可选择分组的已选节点；没有分组时为 nil
+        private var currentGroup: OutboundGroup? {
+            groupViewModel.groups.first(where: { $0.selectable }) ?? groupViewModel.groups.first
+        }
+
+        private var currentItem: OutboundGroupItem? {
+            guard let group = currentGroup else { return nil }
+            return group.items.first(where: { $0.tag == group.selected })
+        }
+
+        // MARK: - 页面
+
+        private var homeContent: some View {
+            ScrollView {
+                VStack(spacing: 18) {
+                    header
+                    powerSection
+                    statsRow
+                    if isConnected, environments.commandClient.clashModeList.count > 1 {
+                        modePicker
+                    }
+                    nodeSection
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 28)
+            }
+        }
+
+        private var header: some View {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: "sing-box")
+                        .font(.title2.weight(.bold))
+                    Text(verbatim: "点开关连接，点节点换出口")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                statusPill
+            }
+        }
+
+        private var statusPill: some View {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isConnected ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(verbatim: statusText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isConnected ? Color.green : Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+        }
+
+        private var statusText: String {
+            switch status {
+            case .connected:
+                return "已连接"
+            case .connecting:
+                return "连接中"
+            case .disconnecting:
+                return "断开中"
+            case .reasserting:
+                return "重连中"
+            default:
+                return "未连接"
+            }
+        }
+
+        private var powerSection: some View {
+            VStack(spacing: 12) {
+                Button {
+                    toggleConnection()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(powerGradient)
+                            .frame(width: 128, height: 128)
+                            .shadow(
+                                color: (isConnected ? Color.green : Color.gray).opacity(0.35),
+                                radius: 16, x: 0, y: 8
+                            )
+                        if isBusy {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                                .scaleEffect(1.4)
+                        } else {
+                            Image(systemName: "power")
+                                .font(.system(size: 48, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(powerDisabled)
+                .opacity(powerDisabled ? 0.5 : 1)
+
+                Text(verbatim: powerTitle)
+                    .font(.title3.weight(.bold))
+                Text(verbatim: powerSubtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.top, 8)
+        }
+
+        private var powerGradient: LinearGradient {
+            if isConnected {
+                return LinearGradient(
+                    colors: [Color(red: 0.11, green: 0.73, blue: 0.33), Color(red: 0.03, green: 0.54, blue: 0.42)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+            }
+            return LinearGradient(
+                colors: [Color(red: 0.55, green: 0.58, blue: 0.65), Color(red: 0.38, green: 0.42, blue: 0.51)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        }
+
+        private var powerDisabled: Bool {
+            profile == nil || environments.emptyProfiles || status?.isEnabled != true
+        }
+
+        private var powerTitle: String {
+            if environments.extensionProfileLoading {
+                return "加载中"
+            }
+            if profile == nil {
+                return "还没安装 VPN 配置"
+            }
+            if environments.emptyProfiles {
+                return "还没有配置文件"
+            }
+            if isConnected {
+                return currentItem?.tag ?? "已连接"
+            }
+            switch status {
+            case .connecting:
+                return "连接中…"
+            case .disconnecting:
+                return "断开中…"
+            case .reasserting:
+                return "重连中…"
+            default:
+                return "点一下连接"
+            }
+        }
+
+        private var powerSubtitle: String {
+            if profile == nil {
+                return "先点下面按钮安装，再去「设置」导入配置或订阅"
+            }
+            if environments.emptyProfiles {
+                return "去「设置」里导入你的配置或订阅，再回来连接"
+            }
+            if isConnected {
+                if let item = currentItem, item.urlTestDelay > 0 {
+                    return "当前出口 · 延迟 \(item.urlTestDelay) ms"
+                }
+                return "当前出口"
+            }
+            if let item = currentItem {
+                return "上次使用 \(item.tag)"
+            }
+            return "连接后这里会显示当前出口"
+        }
+
+        private var statsRow: some View {
+            HStack(spacing: 10) {
+                statCell(title: "下载", value: downloadText)
+                statCell(title: "上传", value: uploadText)
+                statCell(title: "延迟", value: delayText)
+            }
+        }
+
+        private func statCell(title: String, value: String) -> some View {
+            VStack(spacing: 4) {
+                Text(verbatim: value)
+                    .font(.headline.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(verbatim: title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+        }
+
+        private var downloadText: String {
+            guard isConnected, let message = environments.commandClient.status, message.trafficAvailable else {
+                return "—"
+            }
+            return "↓ \(formatBytes(message.downlink))/s"
+        }
+
+        private var uploadText: String {
+            guard isConnected, let message = environments.commandClient.status, message.trafficAvailable else {
+                return "—"
+            }
+            return "↑ \(formatBytes(message.uplink))/s"
+        }
+
+        private var delayText: String {
+            guard isConnected, let item = currentItem, item.urlTestDelay > 0 else {
+                return "—"
+            }
+            return "\(item.urlTestDelay) ms"
+        }
+
+        // MARK: - 模式（clash 模式，配置提供才显示）
+
+        private var modePicker: some View {
+            HStack(spacing: 0) {
+                ForEach(environments.commandClient.clashModeList, id: \.self) { mode in
+                    Button {
+                        withAnimation {
+                            clashMode = mode
+                        }
+                        Task {
+                            await setClashMode(mode)
+                        }
+                    } label: {
+                        Text(verbatim: modeDisplayName(mode))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(mode == clashMode ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .background {
+                        if mode == clashMode {
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        }
+                    }
+                }
+            }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+            )
+        }
+
+        private func modeDisplayName(_ mode: String) -> String {
+            switch mode.lowercased() {
+            case "rule":
+                return "规则"
+            case "global":
+                return "全局"
+            case "direct":
+                return "直连"
+            default:
+                return mode
+            }
+        }
+
+        private nonisolated func setClashMode(_ newMode: String) async {
+            do {
+                try CommandTarget.standaloneClient().setClashMode(newMode)
+            } catch {
+                await MainActor.run {
+                    alert = AlertState(action: "set clash mode", error: error)
+                }
+            }
+        }
+
+        // MARK: - 节点列表
+
+        @ViewBuilder
+        private var nodeSection: some View {
+            if environments.extensionProfileLoading {
+                ProgressView()
+                    .padding(.top, 12)
+            } else if profile == nil {
+                VStack(spacing: 12) {
+                    emptyText("第一次用先安装 VPN 配置，系统会弹窗让你允许。")
+                    InstallProfileButton {
+                        await environments.reload()
+                    }
+                }
+            } else if environments.emptyProfiles {
+                emptyText("还没有配置文件。去「设置」导入你的 sing-box 配置或订阅，导入后回到这里点开关连接。")
+            } else if !isConnected {
+                emptyText("未连接。点上面的开关连接后，这里会列出节点，点哪个换哪个。")
+            } else if groupViewModel.groups.isEmpty {
+                emptyText("已连接，但配置里没有可切换的节点分组。")
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(groupViewModel.groups, id: \.tag) { group in
+                        groupSection(group)
+                    }
+                }
+            }
+        }
+
+        private func emptyText(_ text: String) -> some View {
+            Text(verbatim: text)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .padding(.horizontal, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                )
+        }
+
+        /// 下拉式节点选择：默认只显示当前节点一行，点开才列出全部节点，选完自动收起
+        private func groupSection(_ group: OutboundGroup) -> some View {
+            let isExpanded = expandedGroups.contains(group.tag)
+            let selectedItem = group.items.first(where: { $0.tag == group.selected })
+            return VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(verbatim: groupViewModel.groups.count > 1 ? group.tag : "选出口")
+                        .font(.headline)
+                    Spacer()
+                    if isExpanded {
+                        Button {
+                            groupViewModel.performGroupURLTest(group.tag)
+                        } label: {
+                            if groupViewModel.testingGroups.contains(group.tag) {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Text(verbatim: "全部测速")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .disabled(groupViewModel.testingGroups.contains(group.tag))
+                        .transition(.opacity)
+                    }
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        if isExpanded {
+                            expandedGroups.remove(group.tag)
+                        } else {
+                            expandedGroups.insert(group.tag)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: selectedItem?.tag ?? group.selected)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(verbatim: selectedItem?.displayType ?? "当前节点")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if let selectedItem, selectedItem.urlTestDelay > 0 {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(verbatim: "\(selectedItem.urlTestDelay)")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(selectedItem.delayColor)
+                                Text(verbatim: "ms")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(isExpanded ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                )
+                if isExpanded {
+                    VStack(spacing: 10) {
+                        ForEach(group.items, id: \.tag) { item in
+                            nodeCard(group: group, item: item)
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: isExpanded)
+        }
+
+        private func nodeCard(group: OutboundGroup, item: OutboundGroupItem) -> some View {
+            let isSelected = group.selected == item.tag
+            return Button {
+                if group.selectable, !isSelected {
+                    groupViewModel.selectOutbound(groupTag: group.tag, outboundTag: item.tag)
+                }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    expandedGroups.remove(group.tag)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: item.tag)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(verbatim: item.displayType)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if item.urlTestDelay > 0 {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(verbatim: "\(item.urlTestDelay)")
+                                .font(.headline.monospacedDigit())
+                                .foregroundStyle(item.delayColor)
+                            Text(verbatim: "ms")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(verbatim: "—")
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .opacity(isSelected ? 1 : 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18)
+                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+            )
+            .animation(.easeOut(duration: 0.12), value: isSelected)
+            .contextMenu {
+                Button {
+                    groupViewModel.performURLTest(item.tag)
+                } label: {
+                    Label("测这个节点", systemImage: "bolt.fill")
+                }
+            }
+        }
+
+        // MARK: - 开关动作（与原 StartStopButton 相同路径）
+
+        private func toggleConnection() {
+            guard let profile else { return }
+            let target = !(status?.isConnected ?? false)
+            Task {
+                await switchProfile(profile, target)
+            }
+        }
+
+        private nonisolated func switchProfile(_ profile: ExtensionProfile, _ isEnabled: Bool) async {
+            do {
+                if isEnabled {
+                    await MainActor.run { isStarting = true }
+                    try await profile.start()
+                } else {
+                    try await profile.stop()
+                }
+            } catch {
+                await MainActor.run {
+                    isStarting = false
+                    alert = AlertState(action: isEnabled ? "start service" : "stop service", error: error)
+                }
+            }
+        }
+    }
+#endif

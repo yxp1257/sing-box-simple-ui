@@ -1,0 +1,155 @@
+# 云编译未签名 IPA（自签版）
+# 做法照上游 SagerNet/sing-box 的 .github/workflows/build.yml 中 Apple 部分：
+#   build_apple_library: setup-go 1.27.5 -> patch_go_for_ios.sh
+#     -> make lib_apple TARGET=ios/arm64 VERSION=... OUT=dist（产物 dist/Libbox）
+#   build_apple: 把 Libbox 放到客户端 Frameworks/Libbox，再 xcodebuild archive -scheme SFI
+# 区别：上游用自己的证书签名上架；这里 CODE_SIGNING_ALLOWED=NO 只出未签名包，
+#       下载后用你自己的付费开发者账号/证书签名（必须保留 entitlements，见 README-自签说明.md）。
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id_prefix:
+        description: "Bundle ID 前缀，必须与你的证书/描述文件匹配。主 App = 前缀本身，VPN 扩展 = 前缀.extension，App Group = group.前缀"
+        required: true
+        default: "com.example.singbox"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: Build unsigned SFI IPA
+    # 上游用 xcode-27 标签；这里用 macos-latest（最新 Mac 镜像）。
+    # 若编译因 Xcode 版本报错，把这里改成 xcode-27 再试。
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      # 核心版本：客户端源码为 2026-12-17 的 sing-box-for-apple（已 bump 1.15.0-beta.1），
+      # 核心固定到同日提交 4047513（其子模块锁定的客户端与本源码只差几个提交，API 对应）。
+      # 不要随便改成旧 release tag：客户端已用上 beta.1 之后的新 libbox FFI，旧核心会编不过。
+      SING_BOX_CORE_REF: 4047513ce96be7e0e8ea33a05480e0d733d8944f
+      SING_BOX_VERSION: 1.15.0-beta.1
+      BUNDLE_ID_PREFIX: ${{ inputs.bundle_id_prefix }}
+    steps:
+      # 1. 拉本仓库（改过界面的客户端源码）
+      - name: Checkout client
+        uses: actions/checkout@v4
+
+      # 2. 拉 sing-box 核心（固定提交，见上方说明）
+      - name: Checkout sing-box core
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: ${{ env.SING_BOX_CORE_REF }}
+          path: sing-box-core
+          fetch-depth: 1
+
+      # 3. 校验 bundle 前缀格式（只允许字母数字、连字符和点）
+      - name: Validate bundle id prefix
+        run: |
+          if ! echo "$BUNDLE_ID_PREFIX" | grep -Eq '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'; then
+            echo "bundle_id_prefix 格式不对: $BUNDLE_ID_PREFIX"
+            exit 1
+          fi
+          echo "主 App Bundle ID: $BUNDLE_ID_PREFIX"
+          echo "VPN 扩展 Bundle ID: $BUNDLE_ID_PREFIX.extension"
+          echo "App Group: group.$BUNDLE_ID_PREFIX"
+
+      # 4. 装 Go（版本照上游 CI：1.27.5；核心 go.mod 要求 1.26.11）
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      # 5. 给 Go 打 iOS 补丁（照上游 CI，不打也能编，但加密走慢速实现）
+      - name: Patch Go for iOS
+        run: sing-box-core/.github/patch_go_for_ios.sh
+
+      # 6. 编译 libbox 核心库，产物直接放进客户端 Frameworks/Libbox
+      #    （上游是 OUT=dist 后再下载到 clients/apple/Frameworks/Libbox，这里一步到位）
+      - name: Build libbox
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          make -C sing-box-core lib_apple TARGET=ios/arm64 VERSION="$SING_BOX_VERSION" OUT="$GITHUB_WORKSPACE/Frameworks"
+          ls -la Frameworks/Libbox
+
+      # 7. 把工程里的官方 bundle 前缀换成你的
+      #    BASE_PACKAGE_IDENTIFIER 在 project.pbxproj 里定义（io.nekohasekai.sfamt），
+      #    所有 target 的 Bundle ID 和 APP_GROUP_IDENTIFIER=group.$(BASE_PACKAGE_IDENTIFIER)
+      #    都由它推导，替换这一处即可，App Group 会自动变成 group.<你的前缀>。
+      - name: Replace bundle id prefix
+        run: |
+          sed -i '' "s/io\.nekohasekai\.sfamt/$BUNDLE_ID_PREFIX/g" sing-box.xcodeproj/project.pbxproj
+          grep -n "BASE_PACKAGE_IDENTIFIER = " sing-box.xcodeproj/project.pbxproj
+
+      # 8. 信任 SwiftPM 构建插件（照上游 CI，避免插件指纹校验卡住）
+      - name: Trust build plugins
+        run: |
+          defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
+          xcodebuild -version
+
+      # 9. 未签名编译打包（archive）。
+      #    -skipMacroValidation / -skipPackagePluginValidation / DISABLE_SWIFTLINT 照客户端 Makefile。
+      #    CODE_SIGNING_ALLOWED=NO：不出签名，证书的事交给下载后自签。
+      - name: Archive (unsigned)
+        env:
+          DISABLE_SWIFTLINT: "1"
+        run: |
+          xcodebuild archive \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            -scheme SFI \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/SFI.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      # 10. 从 xcarchive 打包成 IPA（Payload/<App>.app 压缩）
+      - name: Package IPA
+        run: |
+          APP_PATH=$(ls -d build/SFI.xcarchive/Products/Applications/*.app | head -1)
+          echo "App: $APP_PATH"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          ls "$APP_PATH/PlugIns" || true
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry sing-box-unsigned.ipa Payload
+          ls -lh sing-box-unsigned.ipa
+
+      # 11. 导出 entitlements 备查：签名工具若不能自动保留权限，
+      #     就用这几份文件手动给主 App 和各扩展签名（变量已替换成你的前缀）。
+      - name: Export entitlements
+        run: |
+          mkdir -p entitlements
+          for pair in \
+            "SFI/SFI.entitlements:main-app" \
+            "Extension/Extension.entitlements:vpn-extension" \
+            "WidgetExtension/WidgetExtension.entitlements:widget" \
+            "IntentsExtension/IntentsExtension.entitlements:intents" \
+            "ShareExtension/ShareExtension.entitlements:share" \
+            "ActionExtension/ActionExtension.entitlements:action" \
+            "FileProviderExtension/FileProviderExtension.entitlements:fileprovider"; do
+            src="${pair%%:*}"; name="${pair##*:}"
+            sed -e "s/\$(BASE_PACKAGE_IDENTIFIER)/$BUNDLE_ID_PREFIX/g" \
+                -e "s/\$(APP_GROUP_IDENTIFIER)/group.$BUNDLE_ID_PREFIX/g" \
+                "$src" > "entitlements/$name.entitlements"
+          done
+          ls -la entitlements
+
+      # 12. 上传产物：未签名 IPA + entitlements，在 Actions 运行页底部下载
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sing-box-unsigned-ipa
+          path: |
+            sing-box-unsigned.ipa
+            entitlements/
+          if-no-files-found: error
