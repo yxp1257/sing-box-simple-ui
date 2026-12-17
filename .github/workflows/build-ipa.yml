@@ -37,6 +37,8 @@ jobs:
       # 1. 拉本仓库（改过界面的客户端源码）
       - name: Checkout client
         uses: actions/checkout@v4
+        with:
+          submodules: true
 
       # 2. 拉 sing-box 核心（固定提交，见上方说明）
       - name: Checkout sing-box core
