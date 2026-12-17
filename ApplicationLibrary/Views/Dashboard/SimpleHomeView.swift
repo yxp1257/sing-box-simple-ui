@@ -109,11 +109,11 @@
         }
 
         /// 当前出口：第一个可选择分组的已选节点；没有分组时为 nil
-        private var currentGroup: OutboundGroup? {
+        private var currentGroup: Library.OutboundGroup? {
             groupViewModel.groups.first(where: { $0.selectable }) ?? groupViewModel.groups.first
         }
 
-        private var currentItem: OutboundGroupItem? {
+        private var currentItem: Library.OutboundGroupItem? {
             guard let group = currentGroup else { return nil }
             return group.items.first(where: { $0.tag == group.selected })
         }
@@ -433,7 +433,7 @@
         }
 
         /// 下拉式节点选择：默认只显示当前节点一行，点开才列出全部节点，选完自动收起
-        private func groupSection(_ group: OutboundGroup) -> some View {
+        private func groupSection(_ group: Library.OutboundGroup) -> some View {
             let isExpanded = expandedGroups.contains(group.tag)
             let selectedItem = group.items.first(where: { $0.tag == group.selected })
             return VStack(alignment: .leading, spacing: 10) {
@@ -518,7 +518,7 @@
             .animation(.easeInOut(duration: 0.25), value: isExpanded)
         }
 
-        private func nodeCard(group: OutboundGroup, item: OutboundGroupItem) -> some View {
+        private func nodeCard(group: Library.OutboundGroup, item: Library.OutboundGroupItem) -> some View {
             let isSelected = group.selected == item.tag
             return Button {
                 if group.selectable, !isSelected {
