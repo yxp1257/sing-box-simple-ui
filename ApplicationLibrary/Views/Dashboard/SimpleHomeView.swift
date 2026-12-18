@@ -225,22 +225,25 @@
 
         /// 小绿点靠左，下载/上传上下两格与绿点平行，标题在下方居中
         private var powerStatsRow: some View {
-            VStack(spacing: 12) {
-                HStack(alignment: .center, spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
+                VStack(spacing: 10) {
                     powerButton
-                        .frame(maxWidth: .infinity)
-                    VStack(spacing: 10) {
-                        statCell(title: "下载", value: downloadText)
-                        statCell(title: "上传", value: uploadText)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text(verbatim: powerTitle)
+                        .font(.title3.weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(verbatim: powerSubtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
                 }
-                Text(verbatim: powerTitle)
-                    .font(.title3.weight(.bold))
-                Text(verbatim: powerSubtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                VStack(spacing: 10) {
+                    statCell(title: "下载", value: downloadText)
+                    statCell(title: "上传", value: uploadText)
+                }
+                .frame(maxWidth: .infinity)
             }
             .padding(.top, 8)
         }
