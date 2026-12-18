@@ -15,6 +15,11 @@ on:
         required: true
         default: "com.example.singbox"
         type: string
+      app_group_id:
+        description: "App Group（可选）。买的证书描述文件里若限定了固定 App Group 列表，填其中一个，如 group.TEAMID.xxxx；留空则用 group.前缀"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -33,6 +38,7 @@ jobs:
       SING_BOX_CORE_REF: 4047513ce96be7e0e8ea33a05480e0d733d8944f
       SING_BOX_VERSION: 1.15.0-beta.1
       BUNDLE_ID_PREFIX: ${{ inputs.bundle_id_prefix }}
+      APP_GROUP_ID: ${{ inputs.app_group_id }}
     steps:
       # 1. 拉本仓库（改过界面的客户端源码）
       - name: Checkout client
@@ -87,7 +93,12 @@ jobs:
       - name: Replace bundle id prefix
         run: |
           sed -i '' "s/io\.nekohasekai\.sfamt/$BUNDLE_ID_PREFIX/g" sing-box.xcodeproj/project.pbxproj
-          grep -n "BASE_PACKAGE_IDENTIFIER = " sing-box.xcodeproj/project.pbxproj
+          if [ -n "$APP_GROUP_ID" ]; then
+            # 买的证书常限定固定 App Group 列表：把所有 APP_GROUP_IDENTIFIER 定义改成指定值，
+            # 否则 App 启动时拿不到共享目录会直接闪退
+            sed -i '' -E "s/APP_GROUP_IDENTIFIER = \"[^\"]*\";/APP_GROUP_IDENTIFIER = \"$APP_GROUP_ID\";/g" sing-box.xcodeproj/project.pbxproj
+          fi
+          grep -n "BASE_PACKAGE_IDENTIFIER = \|APP_GROUP_IDENTIFIER = " sing-box.xcodeproj/project.pbxproj | head -5
 
       # 8. 信任 SwiftPM 构建插件（照上游 CI，避免插件指纹校验卡住）
       - name: Trust build plugins
@@ -140,8 +151,9 @@ jobs:
             "ActionExtension/ActionExtension.entitlements:action" \
             "FileProviderExtension/FileProviderExtension.entitlements:fileprovider"; do
             src="${pair%%:*}"; name="${pair##*:}"
+            GROUP_ID="${APP_GROUP_ID:-group.$BUNDLE_ID_PREFIX}"
             sed -e "s/\$(BASE_PACKAGE_IDENTIFIER)/$BUNDLE_ID_PREFIX/g" \
-                -e "s/\$(APP_GROUP_IDENTIFIER)/group.$BUNDLE_ID_PREFIX/g" \
+                -e "s/\$(APP_GROUP_IDENTIFIER)/$GROUP_ID/g" \
                 "$src" > "entitlements/$name.entitlements"
           done
           ls -la entitlements
