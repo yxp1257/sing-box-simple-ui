@@ -791,6 +791,7 @@
                         .frame(maxHeight: .infinity)
                 }
                 .background(Color.red, in: RoundedRectangle(cornerRadius: 14))
+                .opacity(offset == 0 ? 0 : 1)
                 Button {
                     if offset == 0 {
                         selectProfile(item)
