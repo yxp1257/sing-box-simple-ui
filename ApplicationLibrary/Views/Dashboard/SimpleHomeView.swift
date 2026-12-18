@@ -28,6 +28,9 @@
         @State private var profileListExpanded = false
         @State private var showGroupsSheet = false
         @State private var swipeOffsets: [Int64: CGFloat] = [:]
+        @State private var tunEnabled = true
+        @State private var renameTarget: Library.ProfilePreview?
+        @State private var renameText = ""
         @StateModel private var overviewViewModel = OverviewViewModel()
 
         public init() {}
@@ -45,6 +48,19 @@
                     }
                 }
                 .alert($alert)
+                .alert("编辑名称", isPresented: Binding(
+                    get: { renameTarget != nil },
+                    set: { if !$0 { renameTarget = nil } }
+                )) {
+                    TextField("名称", text: $renameText)
+                    Button("取消", role: .cancel) { renameTarget = nil }
+                    Button("保存") {
+                        if let target = renameTarget {
+                            renameProfile(target, to: renameText)
+                        }
+                        renameTarget = nil
+                    }
+                }
                 .sheet(isPresented: $showNewProfile, onDismiss: {
                     environments.profileUpdate.send()
                 }, content: {
@@ -76,6 +92,8 @@
                     dashboardViewModel.setEnvironments(environments)
                     Task {
                         await dashboardViewModel.reload()
+                        await dashboardViewModel.reloadSystemProxy()
+                        tunEnabled = !(await SharedPreferences.excludeDefaultRoute.get())
                     }
                 }
                 .onReceive(environments.profileUpdate) { _ in
@@ -147,6 +165,7 @@
                     header
                     powerSection
                     statsRow
+                    proxyTunRow
                     if isConnected, environments.commandClient.clashModeList.count > 1 {
                         modePicker
                     }
@@ -159,6 +178,7 @@
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
+            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         }
 
         private var header: some View {
@@ -186,9 +206,7 @@
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(
-                Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
+            .glassCard(cornerRadius: 999)
         }
 
         private var statusText: String {
@@ -214,7 +232,7 @@
                     ZStack {
                         Circle()
                             .fill(powerGradient)
-                            .frame(width: 128, height: 128)
+                            .frame(width: 96, height: 96)
                             .shadow(
                                 color: (isConnected ? Color.green : Color.gray).opacity(0.35),
                                 radius: 16, x: 0, y: 8
@@ -226,7 +244,7 @@
                                 .scaleEffect(1.4)
                         } else {
                             Image(systemName: "power")
-                                .font(.system(size: 48, weight: .semibold))
+                                .font(.system(size: 36, weight: .semibold))
                                 .foregroundStyle(.white)
                         }
                     }
@@ -306,6 +324,51 @@
             return "连接后这里会显示当前出口"
         }
 
+        /// 系统代理（左）/ 虚拟网卡（右）一行开关，位于统计下方、规则模式上方
+        private var proxyTunRow: some View {
+            HStack(spacing: 10) {
+                toggleCell(title: "系统代理", isOn: Binding(
+                    get: { dashboardViewModel.systemProxyEnabled },
+                    set: { newValue in
+                        dashboardViewModel.systemProxyEnabled = newValue
+                        guard let profile else { return }
+                        Task {
+                            await overviewViewModel.setSystemProxyEnabled(newValue, profile: profile)
+                            await dashboardViewModel.reloadSystemProxy()
+                        }
+                    }
+                ))
+                .disabled(!isConnected || !dashboardViewModel.systemProxyAvailable)
+                .opacity(isConnected && dashboardViewModel.systemProxyAvailable ? 1 : 0.5)
+                toggleCell(title: "虚拟网卡", isOn: Binding(
+                    get: { tunEnabled },
+                    set: { newValue in
+                        tunEnabled = newValue
+                        Task {
+                            await SharedPreferences.excludeDefaultRoute.set(!newValue)
+                            if let profile, profile.status.isConnected {
+                                try? await profile.reloadService()
+                            }
+                        }
+                    }
+                ))
+            }
+        }
+
+        private func toggleCell(title: String, isOn: Binding<Bool>) -> some View {
+            HStack {
+                Text(verbatim: title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Toggle("", isOn: isOn)
+                    .labelsHidden()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .glassCard(cornerRadius: 16)
+        }
+
         private var statsRow: some View {
             HStack(spacing: 10) {
                 statCell(title: "下载", value: downloadText)
@@ -326,10 +389,7 @@
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
+            .glassCard(cornerRadius: 16)
         }
 
         private var downloadText: String {
@@ -384,10 +444,7 @@
                 }
             }
             .padding(4)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-            )
+            .glassCard(cornerRadius: 16)
         }
 
         private func modeDisplayName(_ mode: String) -> String {
@@ -473,10 +530,7 @@
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .background(
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                )
+                .glassCard(cornerRadius: 18)
                 .sheet(isPresented: $showGroupsSheet) {
                     NavigationSheet(title: "选出口") {
                         ScrollView {
@@ -557,10 +611,7 @@
                 }
             }
             .padding(16)
-            .background(
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
+            .glassCard(cornerRadius: 18)
         }
 
         private var importButton: some View {
@@ -583,10 +634,7 @@
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
                 .padding(.horizontal, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                )
+                .glassCard(cornerRadius: 16)
         }
 
         /// 下拉式节点选择：默认只显示当前节点一行，点开才列出全部节点，选完自动收起
@@ -655,10 +703,7 @@
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .background(
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                )
+                .glassCard(cornerRadius: 18)
                 .overlay(
                     RoundedRectangle(cornerRadius: 18)
                         .strokeBorder(isExpanded ? Color.accentColor : Color.clear, lineWidth: 1.5)
@@ -719,10 +764,7 @@
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .background(
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
+            .glassCard(cornerRadius: 18)
             .overlay(
                 RoundedRectangle(cornerRadius: 18)
                     .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
@@ -777,10 +819,7 @@
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                )
+                .glassCard(cornerRadius: 14)
                 .offset(x: offset)
                 .gesture(
                     DragGesture(minimumDistance: 24)
@@ -795,14 +834,55 @@
                         }
                 )
                 .contextMenu {
+                    Button {
+                        renameText = item.name
+                        renameTarget = item
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                    }
+                    if item.type == .remote {
+                        Button {
+                            syncProfile(item)
+                        } label: {
+                            Label("同步", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
                     Button(role: .destructive) {
                         deleteProfile(item)
                     } label: {
-                        Label("删除配置", systemImage: "trash")
+                        Label("删除", systemImage: "trash")
                     }
                 }
             }
             .clipped()
+        }
+
+        private func renameProfile(_ item: Library.ProfilePreview, to newName: String) {
+            let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name != item.name else { return }
+            Task {
+                do {
+                    let profile = item.origin
+                    profile.name = name
+                    _ = try await ProfileManager.update(profile)
+                    environments.profileUpdate.send()
+                    await dashboardViewModel.reload()
+                } catch {
+                    alert = AlertState(action: "rename profile", error: error)
+                }
+            }
+        }
+
+        private func syncProfile(_ item: Library.ProfilePreview) {
+            Task {
+                do {
+                    try await item.origin.updateRemoteProfile()
+                    environments.profileUpdate.send()
+                    await dashboardViewModel.reload()
+                } catch {
+                    alert = AlertState(action: "update remote profile", error: error)
+                }
+            }
         }
 
         private func deleteProfile(_ item: Library.ProfilePreview) {
@@ -853,6 +933,35 @@
                     alert = AlertState(action: isEnabled ? "start service" : "stop service", error: error)
                 }
             }
+        }
+    }
+
+    /// 玻璃质感卡片：iOS 26 用系统 Liquid Glass，旧系统用白底+细边+轻阴影
+    private struct GlassCardModifier: ViewModifier {
+        let cornerRadius: CGFloat
+        @Environment(\.colorScheme) private var colorScheme
+
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            } else {
+                content
+                    .background(
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .fill(colorScheme == .dark ? Color(white: 0.13) : Color.white)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 4)
+            }
+        }
+    }
+
+    private extension View {
+        func glassCard(cornerRadius: CGFloat) -> some View {
+            modifier(GlassCardModifier(cornerRadius: cornerRadius))
         }
     }
 #endif
