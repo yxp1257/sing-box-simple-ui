@@ -27,6 +27,7 @@
         @State private var profileToEdit: Profile?
         @State private var profileListExpanded = false
         @State private var showGroupsSheet = false
+        @State private var swipeOffsets: [Int64: CGFloat] = [:]
         @StateModel private var overviewViewModel = OverviewViewModel()
 
         public init() {}
@@ -53,9 +54,9 @@
                 .sheet(item: $profileToEdit, onDismiss: {
                     environments.profileUpdate.send()
                 }, content: { profile in
-                    NavigationSheet(title: "编辑配置") {
-                        EditProfileView()
-                            .environmentModel(profile)
+                    // 直接进源码编辑器（远程配置只读），不再先停在名称/类型页
+                    NavigationSheet(title: "编辑源码") {
+                        EditProfileContentView(.init(profileID: profile.mustID, readOnly: profile.type == .remote))
                             .environmentModel(environments)
                     }
                 })
@@ -528,30 +529,7 @@
                 if profileListExpanded {
                     VStack(spacing: 8) {
                         ForEach(dashboardViewModel.profileList, id: \.id) { item in
-                            Button {
-                                selectProfile(item)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "doc.text")
-                                        .foregroundStyle(.secondary)
-                                    Text(verbatim: item.name)
-                                        .font(.body.weight(item.id == dashboardViewModel.selectedProfileID ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.accentColor)
-                                        .opacity(item.id == dashboardViewModel.selectedProfileID ? 1 : 0)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                            )
+                            profileRow(item)
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -760,6 +738,87 @@
         }
 
         // MARK: - 开关动作（与原 StartStopButton 相同路径）
+
+        /// 配置行：左滑露出红色删除按钮，长按也有删除菜单
+        private func profileRow(_ item: Library.ProfilePreview) -> some View {
+            let offset = swipeOffsets[item.id] ?? 0
+            return ZStack(alignment: .trailing) {
+                Button(role: .destructive) {
+                    deleteProfile(item)
+                } label: {
+                    Text(verbatim: "删除")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 72)
+                        .frame(maxHeight: .infinity)
+                }
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 14))
+                Button {
+                    if offset == 0 {
+                        selectProfile(item)
+                    } else {
+                        withAnimation { swipeOffsets[item.id] = 0 }
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.text")
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: item.name)
+                            .font(.body.weight(item.id == dashboardViewModel.selectedProfileID ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                            .opacity(item.id == dashboardViewModel.selectedProfileID ? 1 : 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                )
+                .offset(x: offset)
+                .gesture(
+                    DragGesture(minimumDistance: 24)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                            swipeOffsets[item.id] = min(0, max(-72, value.translation.width))
+                        }
+                        .onEnded { value in
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                swipeOffsets[item.id] = value.translation.width < -36 ? -72 : 0
+                            }
+                        }
+                )
+                .contextMenu {
+                    Button(role: .destructive) {
+                        deleteProfile(item)
+                    } label: {
+                        Label("删除配置", systemImage: "trash")
+                    }
+                }
+            }
+            .clipped()
+        }
+
+        private func deleteProfile(_ item: Library.ProfilePreview) {
+            swipeOffsets[item.id] = nil
+            dashboardViewModel.profileList.removeAll { $0.id == item.id }
+            Task {
+                do {
+                    _ = try await ProfileManager.delete([item.origin])
+                    environments.emptyProfiles = dashboardViewModel.profileList.isEmpty
+                    environments.profileUpdate.send()
+                    await dashboardViewModel.reload()
+                } catch {
+                    alert = AlertState(action: "delete profile", error: error)
+                }
+            }
+        }
 
         private func selectProfile(_ item: Library.ProfilePreview) {
             withAnimation(.easeInOut(duration: 0.25)) {
