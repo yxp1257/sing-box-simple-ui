@@ -26,6 +26,7 @@
         @State private var showNewProfile = false
         @State private var profileToEdit: Profile?
         @State private var profileListExpanded = false
+        @State private var showGroupsSheet = false
         @StateModel private var overviewViewModel = OverviewViewModel()
 
         public init() {}
@@ -436,9 +437,56 @@
             } else if groupViewModel.groups.isEmpty {
                 emptyText("已连接，但配置里没有可切换的节点分组。")
             } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(groupViewModel.groups, id: \.tag) { group in
-                        groupSection(group)
+                // 首页只显示当前出口一行，分组列表收进二级菜单（点开才显示）
+                Button {
+                    showGroupsSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: currentItem?.tag ?? currentGroup?.selected ?? "当前出口")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(verbatim: "点这里换出口 · 共 \(groupViewModel.groups.count) 个分组")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if let currentItem, currentItem.urlTestDelay > 0 {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(verbatim: "\(currentItem.urlTestDelay)")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(currentItem.delayColor)
+                                Text(verbatim: "ms")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                )
+                .sheet(isPresented: $showGroupsSheet) {
+                    NavigationSheet(title: "选出口") {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 18) {
+                                ForEach(groupViewModel.groups, id: \.tag) { group in
+                                    groupSection(group)
+                                }
+                            }
+                            .padding(20)
+                        }
+                        .background(Color(uiColor: .systemGroupedBackground))
                     }
                 }
             }
