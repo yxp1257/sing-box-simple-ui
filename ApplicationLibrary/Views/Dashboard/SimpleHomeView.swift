@@ -24,6 +24,7 @@
         /// 已展开的节点分组（默认全部收起，只显示当前节点一行）
         @State private var expandedGroups: Set<String> = []
         @State private var showNewProfile = false
+        @State private var profileToEdit: Profile?
 
         public init() {}
 
@@ -45,6 +46,15 @@
                 }, content: {
                     ProfileCard.NewProfileNavigationView()
                         .environmentModel(environments)
+                })
+                .sheet(item: $profileToEdit, onDismiss: {
+                    environments.profileUpdate.send()
+                }, content: { profile in
+                    NavigationSheet(title: "编辑配置") {
+                        EditProfileView()
+                            .environmentModel(profile)
+                            .environmentModel(environments)
+                    }
                 })
                 .sheet(item: $environments.pendingImportRemoteProfile) { request in
                     NavigationSheet(title: "Import Profile", onDismiss: {
@@ -138,13 +148,7 @@
                     }
                     nodeSection
                     if profile != nil, !environments.emptyProfiles {
-                        Button {
-                            showNewProfile = true
-                        } label: {
-                            Label("导入 / 新增配置", systemImage: "plus.circle")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .padding(.top, 4)
+                        configSection
                     }
                 }
                 .padding(.horizontal, 20)
@@ -436,6 +440,47 @@
                     }
                 }
             }
+        }
+
+        /// 配置行：当前配置名 + 编辑源码 + 导入/新增
+        private var configSection: some View {
+            let current = dashboardViewModel.profileList.first { $0.id == dashboardViewModel.selectedProfileID }
+            return VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text.fill")
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: current?.name ?? "配置")
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        profileToEdit = current?.origin
+                    } label: {
+                        Label("编辑源码", systemImage: "chevron.left.forwardslash.chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(current == nil)
+                    Button {
+                        showNewProfile = true
+                    } label: {
+                        Label("导入配置", systemImage: "plus.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
         }
 
         private var importButton: some View {
