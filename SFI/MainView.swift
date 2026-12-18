@@ -200,19 +200,11 @@ struct MainView: View {
                     }
                 }
             }
-        if page == .dashboard {
-            // 简洁首页已有大开关和状态，不再叠加底部状态条/小开关，避免重复和遮挡
-            content
-        } else if page == .logs {
-            TabAccessoryContainer(
-                content: content.navigationBarTitleDisplayMode(.inline),
-                accessory: accessory
-            )
+        // 所有页面都不再叠加底部状态条/小开关：首页有大开关，其它页也不需要重复开关和遮挡
+        if page == .logs {
+            content.navigationBarTitleDisplayMode(.inline)
         } else {
-            TabAccessoryContainer(
-                content: content,
-                accessory: accessory
-            )
+            content
         }
     }
 
