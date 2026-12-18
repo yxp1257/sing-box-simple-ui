@@ -163,8 +163,7 @@
             ScrollView {
                 VStack(spacing: 18) {
                     header
-                    powerSection
-                    statsRow
+                    powerStatsRow
                     proxyTunRow
                     if isConnected, environments.commandClient.clashModeList.count > 1 {
                         modePicker
@@ -224,8 +223,27 @@
             }
         }
 
-        private var powerSection: some View {
+        /// 小绿点靠左，下载/上传上下两格与绿点平行，标题在下方居中
+        private var powerStatsRow: some View {
             VStack(spacing: 12) {
+                HStack(alignment: .center, spacing: 16) {
+                    powerButton
+                    VStack(spacing: 10) {
+                        statCell(title: "下载", value: downloadText)
+                        statCell(title: "上传", value: uploadText)
+                    }
+                }
+                Text(verbatim: powerTitle)
+                    .font(.title3.weight(.bold))
+                Text(verbatim: powerSubtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.top, 8)
+        }
+
+        private var powerButton: some View {
                 Button {
                     toggleConnection()
                 } label: {
@@ -252,15 +270,6 @@
                 .buttonStyle(.plain)
                 .disabled(powerDisabled)
                 .opacity(powerDisabled ? 0.5 : 1)
-
-                Text(verbatim: powerTitle)
-                    .font(.title3.weight(.bold))
-                Text(verbatim: powerSubtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.top, 8)
         }
 
         private var powerGradient: LinearGradient {
