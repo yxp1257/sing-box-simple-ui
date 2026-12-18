@@ -228,10 +228,12 @@
             VStack(spacing: 12) {
                 HStack(alignment: .center, spacing: 16) {
                     powerButton
+                        .frame(maxWidth: .infinity)
                     VStack(spacing: 10) {
                         statCell(title: "下载", value: downloadText)
                         statCell(title: "上传", value: uploadText)
                     }
+                    .frame(maxWidth: .infinity)
                 }
                 Text(verbatim: powerTitle)
                     .font(.title3.weight(.bold))
