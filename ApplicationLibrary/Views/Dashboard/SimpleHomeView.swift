@@ -23,6 +23,7 @@
         @State private var clashMode = ""
         /// 已展开的节点分组（默认全部收起，只显示当前节点一行）
         @State private var expandedGroups: Set<String> = []
+        @State private var showNewProfile = false
 
         public init() {}
 
@@ -39,6 +40,12 @@
                     }
                 }
                 .alert($alert)
+                .sheet(isPresented: $showNewProfile, onDismiss: {
+                    environments.profileUpdate.send()
+                }, content: {
+                    ProfileCard.NewProfileNavigationView()
+                        .environmentModel(environments)
+                })
                 .sheet(item: $environments.pendingImportRemoteProfile) { request in
                     NavigationSheet(title: "Import Profile", onDismiss: {
                         environments.profileUpdate.send()
@@ -130,6 +137,15 @@
                         modePicker
                     }
                     nodeSection
+                    if profile != nil, !environments.emptyProfiles {
+                        Button {
+                            showNewProfile = true
+                        } label: {
+                            Label("导入 / 新增配置", systemImage: "plus.circle")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .padding(.top, 4)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -265,10 +281,10 @@
 
         private var powerSubtitle: String {
             if profile == nil {
-                return "先点下面按钮安装，再去「设置」导入配置或订阅"
+                return "先点下面按钮安装 VPN 配置，再导入你的配置或订阅"
             }
             if environments.emptyProfiles {
-                return "去「设置」里导入你的配置或订阅，再回来连接"
+                return "点下面「导入配置」按钮，导入你的配置或订阅"
             }
             if isConnected {
                 if let item = currentItem, item.urlTestDelay > 0 {
@@ -402,9 +418,13 @@
                     InstallProfileButton {
                         await environments.reload()
                     }
+                    importButton
                 }
             } else if environments.emptyProfiles {
-                emptyText("还没有配置文件。去「设置」导入你的 sing-box 配置或订阅，导入后回到这里点开关连接。")
+                VStack(spacing: 12) {
+                    emptyText("还没有配置文件。点下面按钮导入你的 sing-box 配置或订阅，导入后回到这里点开关连接。")
+                    importButton
+                }
             } else if !isConnected {
                 emptyText("未连接。点上面的开关连接后，这里会列出节点，点哪个换哪个。")
             } else if groupViewModel.groups.isEmpty {
@@ -416,6 +436,18 @@
                     }
                 }
             }
+        }
+
+        private var importButton: some View {
+            Button {
+                showNewProfile = true
+            } label: {
+                Label("导入配置", systemImage: "square.and.arrow.down")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            }
+            .buttonStyle(.borderedProminent)
         }
 
         private func emptyText(_ text: String) -> some View {
