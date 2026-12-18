@@ -375,8 +375,7 @@
                     .labelsHidden()
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
             .glassCard(cornerRadius: 16)
         }
 
@@ -454,6 +453,7 @@
                 }
             }
             .padding(4)
+            .frame(minHeight: 64, maxHeight: 64)
             .glassCard(cornerRadius: 16)
         }
 
@@ -536,7 +536,7 @@
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
+                    .frame(minHeight: 64, maxHeight: 64)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
