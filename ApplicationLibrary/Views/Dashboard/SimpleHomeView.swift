@@ -25,6 +25,8 @@
         @State private var expandedGroups: Set<String> = []
         @State private var showNewProfile = false
         @State private var profileToEdit: Profile?
+        @State private var profileListExpanded = false
+        @StateModel private var overviewViewModel = OverviewViewModel()
 
         public init() {}
 
@@ -446,13 +448,65 @@
         private var configSection: some View {
             let current = dashboardViewModel.profileList.first { $0.id == dashboardViewModel.selectedProfileID }
             return VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "doc.text.fill")
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: current?.name ?? "配置")
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        profileListExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text.fill")
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: current?.name ?? "配置")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(verbatim: dashboardViewModel.profileList.count > 1 ? "点这里切换配置文件" : "当前配置文件")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if dashboardViewModel.profileList.count > 1 {
+                            Image(systemName: "chevron.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(profileListExpanded ? 180 : 0))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(dashboardViewModel.profileList.count <= 1)
+                if profileListExpanded {
+                    VStack(spacing: 8) {
+                        ForEach(dashboardViewModel.profileList, id: \.id) { item in
+                            Button {
+                                selectProfile(item)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "doc.text")
+                                        .foregroundStyle(.secondary)
+                                    Text(verbatim: item.name)
+                                        .font(.body.weight(item.id == dashboardViewModel.selectedProfileID ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                        .opacity(item.id == dashboardViewModel.selectedProfileID ? 1 : 0)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                            )
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 HStack(spacing: 10) {
                     Button {
@@ -658,6 +712,17 @@
         }
 
         // MARK: - 开关动作（与原 StartStopButton 相同路径）
+
+        private func selectProfile(_ item: Library.ProfilePreview) {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                profileListExpanded = false
+            }
+            guard item.id != dashboardViewModel.selectedProfileID, let profile else { return }
+            dashboardViewModel.selectedProfileID = item.id
+            Task {
+                await overviewViewModel.switchProfile(item.id, profile: profile, environments: environments)
+            }
+        }
 
         private func toggleConnection() {
             guard let profile else { return }
