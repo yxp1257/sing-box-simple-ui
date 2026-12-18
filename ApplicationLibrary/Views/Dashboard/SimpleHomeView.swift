@@ -313,9 +313,6 @@
                 return "点下面「导入配置」按钮，导入你的配置或订阅"
             }
             if isConnected {
-                if let item = currentItem, item.urlTestDelay > 0 {
-                    return "当前出口 · 延迟 \(item.urlTestDelay) ms"
-                }
                 return "当前出口"
             }
             if let item = currentItem {
@@ -373,7 +370,6 @@
             HStack(spacing: 10) {
                 statCell(title: "下载", value: downloadText)
                 statCell(title: "上传", value: uploadText)
-                statCell(title: "延迟", value: delayText)
             }
         }
 
