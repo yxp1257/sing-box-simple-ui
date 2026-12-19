@@ -27,6 +27,7 @@
         @State private var profileToEdit: Profile?
         @State private var profileListExpanded = false
         @State private var showGroupsSheet = false
+        @State private var showConnections = false
         @State private var swipeOffsets: [Int64: CGFloat] = [:]
         @State private var tunEnabled = true
         @State private var renameTarget: Library.ProfilePreview?
@@ -169,6 +170,9 @@
                 VStack(spacing: 18) {
                     header
                     powerStatsRow
+                    if isConnected {
+                        connectionsRow
+                    }
                     proxyTunRow
                     if isConnected, environments.commandClient.clashModeList.count > 1 {
                         modePicker
@@ -408,6 +412,44 @@
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .glassCard(cornerRadius: 16)
+        }
+
+        /// 入站/出站连接数（原版 Connections 卡），点开看连接列表
+        private var connectionsRow: some View {
+            Button {
+                showConnections = true
+            } label: {
+                HStack(spacing: 0) {
+                    connectionCell(title: "入站连接", count: environments.commandClient.status.map { "\($0.connectionsIn)" })
+                    Divider()
+                        .frame(height: 28)
+                    connectionCell(title: "出站连接", count: environments.commandClient.status.map { "\($0.connectionsOut)" })
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 14)
+                }
+                .frame(minHeight: 56, maxHeight: 56)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .glassCard(cornerRadius: 16)
+            .sheet(isPresented: $showConnections) {
+                NavigationSheet(title: "连接") {
+                    ConnectionListView()
+                }
+            }
+        }
+
+        private func connectionCell(title: String, count: String?) -> some View {
+            VStack(spacing: 1) {
+                Text(verbatim: count ?? "—")
+                    .font(.headline.monospacedDigit())
+                Text(verbatim: title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
         }
 
         private var downloadText: String {
