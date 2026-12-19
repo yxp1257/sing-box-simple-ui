@@ -1,4 +1,3 @@
-import Libbox
 import Library
 import SwiftUI
 
@@ -186,7 +185,6 @@ public struct SettingView: View {
             }
             Section("About") {
                 FormTextItem("Version", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                FormTextItem("Core", Libbox.version())
             }
         }
         #if os(macOS)
