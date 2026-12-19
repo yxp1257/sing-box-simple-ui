@@ -116,6 +116,11 @@
                     }
                     if status?.isConnected == true {
                         environments.connect()
+                        Task {
+                            // 等核心起来再查系统代理状态，避免连接前查到不可用一直灰着
+                            try? await Task.sleep(nanoseconds: 1_000_000_000)
+                            await dashboardViewModel.reloadSystemProxy()
+                        }
                     }
                 }
                 .onChangeCompat(of: environments.commandClient.clashMode) { newValue in
@@ -341,6 +346,10 @@
                 toggleCell(title: "系统代理", isOn: Binding(
                     get: { dashboardViewModel.systemProxyEnabled },
                     set: { newValue in
+                        guard dashboardViewModel.systemProxyAvailable else {
+                            alert = AlertState(title: "系统代理不可用", message: "当前配置里没有带 set_system_proxy 的 http/mixed 入站，系统代理开不了。虚拟网卡开着时流量照样全走隧道，不影响使用。")
+                            return
+                        }
                         dashboardViewModel.systemProxyEnabled = newValue
                         guard let profile else { return }
                         Task {
@@ -349,8 +358,8 @@
                         }
                     }
                 ))
-                .disabled(!isConnected || !dashboardViewModel.systemProxyAvailable)
-                .opacity(isConnected && dashboardViewModel.systemProxyAvailable ? 1 : 0.5)
+                .disabled(!isConnected)
+                .opacity(isConnected ? 1 : 0.5)
                 toggleCell(title: "虚拟网卡", isOn: Binding(
                     get: { tunEnabled },
                     set: { newValue in
