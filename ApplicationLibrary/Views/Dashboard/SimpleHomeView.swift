@@ -28,6 +28,11 @@
         @State private var profileListExpanded = false
         @State private var showGroupsSheet = false
         @State private var showConnections = false
+        @State private var showModuleSettings = false
+        @AppStorage("homeModuleConnections") private var showConnectionsModule = true
+        @AppStorage("homeModuleProxyTun") private var showProxyTunModule = true
+        @AppStorage("homeModuleMode") private var showModeModule = true
+        @AppStorage("homeModuleNode") private var showNodeModule = true
         @State private var swipeOffsets: [Int64: CGFloat] = [:]
         @State private var tunEnabled = true
         @State private var renameTarget: Library.ProfilePreview?
@@ -170,14 +175,18 @@
                 VStack(spacing: 18) {
                     header
                     powerStatsRow
-                    if isConnected {
+                    if isConnected, showConnectionsModule {
                         connectionsRow
                     }
-                    proxyTunRow
-                    if isConnected, environments.commandClient.clashModeList.count > 1 {
+                    if showProxyTunModule {
+                        proxyTunRow
+                    }
+                    if showModeModule, isConnected, environments.commandClient.clashModeList.count > 1 {
                         modePicker
                     }
-                    nodeSection
+                    if showNodeModule {
+                        nodeSection
+                    }
                     if profile != nil, !environments.emptyProfiles {
                         configSection
                     }
@@ -187,6 +196,26 @@
                 .padding(.bottom, 28)
             }
             .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showModuleSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                }
+            }
+            .sheet(isPresented: $showModuleSettings) {
+                NavigationSheet(title: "首页模块") {
+                    Form {
+                        Toggle("连接数", isOn: $showConnectionsModule)
+                        Toggle("系统代理 / 虚拟网卡", isOn: $showProxyTunModule)
+                        Toggle("规则模式", isOn: $showModeModule)
+                        Toggle("节点", isOn: $showNodeModule)
+                    }
+                }
+                .presentationDetents([.medium])
+            }
         }
 
         private var header: some View {
@@ -488,7 +517,7 @@
                     } label: {
                         Text(verbatim: modeDisplayName(mode))
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(mode == clashMode ? Color.primary : Color.secondary)
+                            .foregroundStyle(mode == clashMode ? Color.white : Color.secondary)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -498,7 +527,8 @@
                     .background {
                         if mode == clashMode {
                             RoundedRectangle(cornerRadius: 12)
-                                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                .fill(LinearGradient(colors: [Color(red: 0.11, green: 0.73, blue: 0.33), Color(red: 0.03, green: 0.54, blue: 0.42)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .shadow(color: Color.green.opacity(0.35), radius: 6, y: 3)
                         }
                     }
                 }
@@ -561,8 +591,10 @@
                     showGroupsSheet = true
                 } label: {
                     HStack(spacing: 12) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: currentItem?.tag ?? currentGroup?.selected ?? "当前出口")
+                            Text(verbatim: "节点")
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
@@ -621,26 +653,24 @@
                         Image(systemName: "doc.text.fill")
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: current?.name ?? "配置")
+                            Text(verbatim: "配置")
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text(verbatim: dashboardViewModel.profileList.count > 1 ? "点这里切换配置文件" : "当前配置文件")
+                            Text(verbatim: "\(current?.name ?? "无") · 点这里切换/删除配置文件")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if dashboardViewModel.profileList.count > 1 {
-                            Image(systemName: "chevron.down")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(profileListExpanded ? 180 : 0))
-                        }
+                        Image(systemName: "chevron.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(profileListExpanded ? 180 : 0))
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(dashboardViewModel.profileList.count <= 1)
+
                 if profileListExpanded {
                     VStack(spacing: 8) {
                         ForEach(dashboardViewModel.profileList, id: \.id) { item in
@@ -949,6 +979,10 @@
 
         private func deleteProfile(_ item: Library.ProfilePreview) {
             swipeOffsets[item.id] = nil
+            // 删的是正在用的配置且连着，先停隧道再删（只剩一个也允许删）
+            if item.id == dashboardViewModel.selectedProfileID, isConnected, let profile {
+                Task { try? await profile.stop() }
+            }
             dashboardViewModel.profileList.removeAll { $0.id == item.id }
             Task {
                 do {
