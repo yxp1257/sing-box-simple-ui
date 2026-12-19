@@ -214,7 +214,6 @@
                         Toggle("节点", isOn: $showNodeModule)
                     }
                 }
-                .presentationDetents([.medium])
             }
         }
 
