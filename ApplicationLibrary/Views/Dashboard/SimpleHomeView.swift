@@ -1,16 +1,13 @@
 #if os(iOS)
+    import Foundation
+    import UIKit
     import Libbox
     import Library
     import NetworkExtension
     import Perception
     import SwiftUI
 
-    /// 简洁首页（自签版新增）：一屏说清连没连、走哪个出口、延迟多少。
-    /// 数据全部复用现有环境对象与 ViewModel，不新增核心逻辑：
-    /// - 开关/状态：ExtensionEnvironments.extensionProfile（ExtensionProfile.start/stop）
-    /// - 节点/切换/测速：GroupListViewModel + environments.commandClient.groups
-    /// - 速率：environments.commandClient.status（Libbox StatusMessage）
-    /// - 模式：environments.commandClient.clashMode / clashModeList（配置里有 clash 模式才显示）
+    /// Local iOS dashboard. Remote sessions continue to use the upstream dashboard.
     @MainActor
     public struct SimpleHomeView: View {
         @Environment(\.scenePhase) private var scenePhase
@@ -20,6 +17,9 @@
         @StateModel private var dashboardViewModel = DashboardViewModel()
         @State private var alert: AlertState?
         @State private var isStarting = false
+        @State private var isChanging = false
+        @Environment(\.horizontalSizeClass) private var sizeClass
+        @AppStorage("monoShowTraffic") private var showTraffic = true
         @State private var clashMode = ""
         /// 已展开的节点分组（默认全部收起，只显示当前节点一行）
         @State private var expandedGroups: Set<String> = []
@@ -29,10 +29,10 @@
         @State private var showGroupsSheet = false
         @State private var showConnections = false
         @State private var showModuleSettings = false
-        @AppStorage("homeModuleConnections") private var showConnectionsModule = true
-        @AppStorage("homeModuleProxyTun") private var showProxyTunModule = true
-        @AppStorage("homeModuleMode") private var showModeModule = true
-        @AppStorage("homeModuleNode") private var showNodeModule = true
+        @AppStorage("homeModuleConnections") private var showConnectionsModule = false
+        @AppStorage("homeModuleProxyTun") private var showProxyTunModule = false
+        @AppStorage("homeModuleMode") private var showModeModule = false
+        @AppStorage("homeModuleNode") private var showNodeModule = false
         @State private var swipeOffsets: [Int64: CGFloat] = [:]
         @State private var tunEnabled = true
         @State private var renameTarget: Library.ProfilePreview?
@@ -51,6 +51,8 @@
                     } else {
                         homeContent
                             .alert($groupViewModel.alert)
+                            .alert($dashboardViewModel.alert)
+                            .alert($overviewViewModel.alert)
                     }
                 }
                 .alert($alert)
@@ -102,6 +104,9 @@
                         tunEnabled = !(await SharedPreferences.excludeDefaultRoute.get())
                     }
                 }
+                .onReceive(environments.selectedProfileUpdate) { _ in
+                    Task { await dashboardViewModel.updateSelectedProfile() }
+                }
                 .onReceive(environments.profileUpdate) { _ in
                     Task {
                         await dashboardViewModel.reload()
@@ -112,6 +117,12 @@
                     environments.connect()
                 }
                 .onChangeCompat(of: environments.extensionProfile?.status) { status in
+                    if status == .disconnected || status == nil {
+                        showGroupsSheet = false
+                        showConnections = false
+                        expandedGroups.removeAll()
+                        groupViewModel.setGroups([])
+                    }
                     if isStarting {
                         if status == .disconnected {
                             isStarting = false
@@ -120,7 +131,7 @@
                             environments.commandClient.connect()
                         }
                     }
-                    if status?.isConnected == true {
+                    if status?.isConnectedStrict == true {
                         environments.connect()
                         Task {
                             // 等核心起来再查系统代理状态，避免连接前查到不可用一直灰着
@@ -154,10 +165,6 @@
             status?.isConnectedStrict == true
         }
 
-        private var isBusy: Bool {
-            status == .connecting || status == .disconnecting || status == .reasserting
-        }
-
         /// 当前出口：第一个可选择分组的已选节点；没有分组时为 nil
         private var currentGroup: Library.OutboundGroup? {
             groupViewModel.groups.first(where: { $0.selectable }) ?? groupViewModel.groups.first
@@ -172,80 +179,102 @@
 
         private var homeContent: some View {
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 13) {
                     header
-                    powerStatsRow
-                    if isConnected, showConnectionsModule {
-                        connectionsRow
+                    serviceControl.padding(.bottom, 5)
+                    if environments.extensionProfileLoading || dashboardViewModel.isLoading {
+                        ProgressView().frame(minHeight: 72)
+                    } else if profile == nil {
+                        InstallProfileButton { await environments.reload() }
+                            .padding().monoCard()
+                        if environments.emptyProfiles { importButton }
+                    } else if environments.emptyProfiles {
+                        importButton
+                    } else {
+                        configSection
+                            .disabled(status?.isSwitchable != true || overviewViewModel.reasserting || isChanging)
                     }
-                    if showProxyTunModule {
-                        proxyTunRow
-                    }
+                    trafficCard
+                    if showConnectionsModule, isConnected { connectionsRow }
+                    if showProxyTunModule { proxyTunRow }
                     if showModeModule, isConnected, environments.commandClient.clashModeList.count > 1 {
                         modePicker
                     }
-                    if showNodeModule {
-                        nodeSection
-                    }
-                    if profile != nil, !environments.emptyProfiles {
-                        configSection
+                    if showNodeModule, isConnected, let item = currentItem {
+                        nodeSummary(item)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
                 .padding(.bottom, 28)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
             }
-            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showModuleSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                }
-            }
+            .background(HomePalette.canvas.ignoresSafeArea())
+            .navigationBarHidden(!SidebarLayout.isEnabled(sizeClass))
+            .tint(.primary)
             .sheet(isPresented: $showModuleSettings) {
                 NavigationSheet(title: "首页模块") {
                     Form {
+                        Toggle("实时流量", isOn: $showTraffic)
                         Toggle("连接数", isOn: $showConnectionsModule)
                         Toggle("系统代理 / 虚拟网卡", isOn: $showProxyTunModule)
                         Toggle("规则模式", isOn: $showModeModule)
-                        Toggle("节点", isOn: $showNodeModule)
+                        Toggle("当前节点", isOn: $showNodeModule)
                     }
+                    .tint(.primary)
+                }
+            }
+            .sheet(isPresented: $showGroupsSheet) {
+                NavigationSheet(title: "分组") {
+                    WithPerceptionTracking {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 18) {
+                                ForEach(groupViewModel.groups, id: \.tag) { group in
+                                    WithPerceptionTracking { groupSection(group) }
+                                }
+                            }
+                            .padding(20)
+                        }
+                        .background(HomePalette.canvas)
+                    }
+                }
+            }
+            .sheet(isPresented: $showConnections) {
+                NavigationSheet(title: "连接") {
+                    ConnectionListView()
                 }
             }
         }
 
         private var header: some View {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "sing-box")
-                        .font(.title2.weight(.bold))
-                    Text(verbatim: "点开关连接，点节点换出口")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            HStack {
+                Text(verbatim: "sing-box")
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
                 Spacer()
-                statusPill
+                Button {
+                    showModuleSettings = true
+                } label: {
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .background(Color.primary.opacity(0.055), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("首页模块")
+                .accessibilityIdentifier("home.layout")
             }
-        }
-
-        private var statusPill: some View {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(isConnected ? Color.green : Color.secondary)
-                    .frame(width: 8, height: 8)
-                Text(verbatim: statusText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isConnected ? Color.green : Color.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .glassCard(cornerRadius: 999)
+            .padding(.horizontal, 6)
         }
 
         private var statusText: String {
+            if environments.extensionProfileLoading || dashboardViewModel.isLoading { return "加载中" }
+            if profile == nil { return "请安装 VPN 配置" }
+            if environments.emptyProfiles && !isConnected { return "请导入配置" }
             switch status {
             case .connected:
                 return "已连接"
@@ -260,116 +289,106 @@
             }
         }
 
-        /// 小绿点靠左，下载/上传上下两格与绿点平行，标题在下方居中
-        private var powerStatsRow: some View {
-            HStack(alignment: .center, spacing: 16) {
-                VStack(spacing: 10) {
-                    powerButton
-                    Text(verbatim: powerTitle)
-                        .font(.title3.weight(.bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text(verbatim: powerSubtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity)
-                VStack(spacing: 10) {
-                    statCell(title: "下载", value: downloadText)
-                    statCell(title: "上传", value: uploadText)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .padding(.top, 8)
-        }
-
-        private var powerButton: some View {
+        private var serviceControl: some View {
+            VStack(spacing: 4) {
                 Button {
                     toggleConnection()
                 } label: {
-                    ZStack {
-                        Circle()
-                            .fill(powerGradient)
-                            .frame(width: 96, height: 96)
-                            .shadow(
-                                color: (isConnected ? Color.green : Color.gray).opacity(0.35),
-                                radius: 16, x: 0, y: 8
-                            )
-                        if isBusy {
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .tint(.white)
-                                .scaleEffect(1.4)
-                        } else {
-                            Image(systemName: "power")
-                                .font(.system(size: 36, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                    }
+                    HomeServiceLabel(
+                        status: status ?? .invalid,
+                        isChanging: isChanging,
+                        needsProfile: environments.emptyProfiles
+                    )
                 }
                 .buttonStyle(.plain)
                 .disabled(powerDisabled)
-                .opacity(powerDisabled ? 0.5 : 1)
-        }
-
-        private var powerGradient: LinearGradient {
-            if isConnected {
-                return LinearGradient(
-                    colors: [Color(red: 0.11, green: 0.73, blue: 0.33), Color(red: 0.03, green: 0.54, blue: 0.42)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
+                .accessibilityLabel(Text(verbatim: status?.isConnected == true ? "停止" : "启动"))
+                .accessibilityValue(Text(verbatim: statusText))
+                .accessibilityIdentifier("home.toggle")
+                .frame(maxWidth: .infinity)
+                .background {
+                    HomeWave()
+                        .frame(height: 38)
+                        .padding(.horizontal, -14)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .padding(.bottom, 3)
+                HStack(spacing: 8) {
+                    if status == .connected {
+                        Circle().frame(width: 10, height: 10).accessibilityHidden(true)
+                    }
+                    Text(verbatim: statusText)
+                        .font(.title2.bold())
+                        .accessibilityIdentifier("home.status")
+                }
+                Group {
+                    if isConnected, let date = profile?.connectedDate {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            let seconds = max(0, Int(tick.date.timeIntervalSince(date)))
+                            Text(verbatim: String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+                                .monospacedDigit()
+                                .accessibilityIdentifier("home.duration")
+                        }
+                    } else if status == .disconnected, !powerDisabled {
+                        Text(verbatim: "点击启动")
+                    } else {
+                        Text(verbatim: "00:00:00").hidden()
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
-            return LinearGradient(
-                colors: [Color(red: 0.55, green: 0.58, blue: 0.65), Color(red: 0.38, green: 0.42, blue: 0.51)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
         }
 
         private var powerDisabled: Bool {
-            profile == nil || environments.emptyProfiles || status?.isEnabled != true
+            if isChanging || status?.isEnabled != true || overviewViewModel.reasserting { return true }
+            if status?.isConnected == true { return false }
+            return environments.emptyProfiles || dashboardViewModel.isLoading || dashboardViewModel.profileList.isEmpty
         }
 
-        private var powerTitle: String {
-            if environments.extensionProfileLoading {
-                return "加载中"
+        private var trafficCard: some View {
+            let available = isConnected && environments.commandClient.isConnected
+            let hasGroups = available && !groupViewModel.groups.isEmpty
+            return VStack(spacing: 0) {
+                if showTraffic {
+                    HomeTrafficPanel(connected: isConnected)
+                        .environmentModel(environments.commandClient)
+                    Divider().padding(.horizontal, 14)
+                }
+                HStack(spacing: 12) {
+                    shortcut("分组", symbol: "square.3.layers.3d", identifier: "home.groups", enabled: hasGroups) {
+                        showGroupsSheet = true
+                    }
+                    Divider().frame(height: 24)
+                    shortcut("连接", symbol: "link", identifier: "home.connections", enabled: available) {
+                        showConnections = true
+                    }
+                }
+                .padding(.horizontal, 16)
             }
-            if profile == nil {
-                return "还没安装 VPN 配置"
-            }
-            if environments.emptyProfiles {
-                return "还没有配置文件"
-            }
-            if isConnected {
-                return currentItem?.tag ?? "已连接"
-            }
-            switch status {
-            case .connecting:
-                return "连接中…"
-            case .disconnecting:
-                return "断开中…"
-            case .reasserting:
-                return "重连中…"
-            default:
-                return "点一下连接"
-            }
+            .monoCard()
         }
 
-        private var powerSubtitle: String {
-            if profile == nil {
-                return "先点下面按钮安装 VPN 配置，再导入你的配置或订阅"
+        private func shortcut(_ title: String, symbol: String, identifier: String,
+                              enabled: Bool, action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    Image(systemName: symbol).foregroundStyle(.secondary)
+                    Text(verbatim: title).font(.body.weight(.medium))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .contentShape(Rectangle())
             }
-            if environments.emptyProfiles {
-                return "点下面「导入配置」按钮，导入你的配置或订阅"
-            }
-            if isConnected {
-                return "当前出口"
-            }
-            if let item = currentItem {
-                return "上次使用 \(item.tag)"
-            }
-            return "连接后这里会显示当前出口"
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityIdentifier(identifier)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.58)
         }
 
         /// 系统代理（左）/ 虚拟网卡（右）一行开关，位于统计下方、规则模式上方
@@ -417,29 +436,7 @@
             }
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
-            .glassCard(cornerRadius: 16)
-        }
-
-        private var statsRow: some View {
-            HStack(spacing: 10) {
-                statCell(title: "下载", value: downloadText)
-                statCell(title: "上传", value: uploadText)
-            }
-        }
-
-        private func statCell(title: String, value: String) -> some View {
-            VStack(spacing: 4) {
-                Text(verbatim: value)
-                    .font(.headline.monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(verbatim: title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .glassCard(cornerRadius: 16)
+            .monoCard(cornerRadius: 16)
         }
 
         /// 入站/出站连接数（原版 Connections 卡），点开看连接列表
@@ -461,12 +458,7 @@
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .glassCard(cornerRadius: 16)
-            .sheet(isPresented: $showConnections) {
-                NavigationSheet(title: "连接") {
-                    ConnectionListView()
-                }
-            }
+            .monoCard(cornerRadius: 16)
         }
 
         private func connectionCell(title: String, count: String?) -> some View {
@@ -478,27 +470,6 @@
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-        }
-
-        private var downloadText: String {
-            guard isConnected, let message = environments.commandClient.status, message.trafficAvailable else {
-                return "—"
-            }
-            return "↓ \(formatBytes(message.downlink))/s"
-        }
-
-        private var uploadText: String {
-            guard isConnected, let message = environments.commandClient.status, message.trafficAvailable else {
-                return "—"
-            }
-            return "↑ \(formatBytes(message.uplink))/s"
-        }
-
-        private var delayText: String {
-            guard isConnected, let item = currentItem, item.urlTestDelay > 0 else {
-                return "—"
-            }
-            return "\(item.urlTestDelay) ms"
         }
 
         // MARK: - 模式（clash 模式，配置提供才显示）
@@ -526,15 +497,15 @@
                     .background {
                         if mode == clashMode {
                             RoundedRectangle(cornerRadius: 12)
-                                .fill(LinearGradient(colors: [Color(red: 0.11, green: 0.73, blue: 0.33), Color(red: 0.03, green: 0.54, blue: 0.42)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .shadow(color: Color.green.opacity(0.35), radius: 6, y: 3)
+                                .fill(Color(white: 0.15))
+                                .shadow(color: Color.black.opacity(0.15), radius: 6, y: 3)
                         }
                     }
                 }
             }
             .padding(4)
             .frame(minHeight: 64, maxHeight: 64)
-            .glassCard(cornerRadius: 16)
+            .monoCard(cornerRadius: 16)
         }
 
         private func modeDisplayName(_ mode: String) -> String {
@@ -562,81 +533,27 @@
 
         // MARK: - 节点列表
 
-        @ViewBuilder
-        private var nodeSection: some View {
-            if environments.extensionProfileLoading {
-                ProgressView()
-                    .padding(.top, 12)
-            } else if profile == nil {
-                VStack(spacing: 12) {
-                    emptyText("第一次用先安装 VPN 配置，系统会弹窗让你允许。")
-                    InstallProfileButton {
-                        await environments.reload()
-                    }
-                    importButton
-                }
-            } else if environments.emptyProfiles {
-                VStack(spacing: 12) {
-                    emptyText("还没有配置文件。点下面按钮导入你的 sing-box 配置或订阅，导入后回到这里点开关连接。")
-                    importButton
-                }
-            } else if !isConnected {
-                emptyText("未连接。点上面的开关连接后，这里会列出节点，点哪个换哪个。")
-            } else if groupViewModel.groups.isEmpty {
-                emptyText("已连接，但配置里没有可切换的节点分组。")
-            } else {
-                // 首页只显示当前出口一行，分组列表收进二级菜单（点开才显示）
-                Button {
-                    showGroupsSheet = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "point.3.connected.trianglepath.dotted")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: "节点")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(verbatim: "点这里换出口 · 共 \(groupViewModel.groups.count) 个分组")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 8)
-                        if let currentItem, currentItem.urlTestDelay > 0 {
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text(verbatim: "\(currentItem.urlTestDelay)")
-                                    .font(.headline.monospacedDigit())
-                                    .foregroundStyle(currentItem.delayColor)
-                                Text(verbatim: "ms")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.semibold))
+        private func nodeSummary(_ item: Library.OutboundGroupItem) -> some View {
+            Button {
+                showGroupsSheet = true
+            } label: {
+                HStack {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                    Text(verbatim: item.tag).font(.headline).lineLimit(1)
+                    Spacer()
+                    if item.urlTestDelay > 0 {
+                        Text(verbatim: "\(item.urlTestDelay) ms")
+                            .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 64, maxHeight: 64)
-                    .contentShape(Rectangle())
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .glassCard(cornerRadius: 18)
-                .sheet(isPresented: $showGroupsSheet) {
-                    NavigationSheet(title: "选出口") {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 18) {
-                                ForEach(groupViewModel.groups, id: \.tag) { group in
-                                    groupSection(group)
-                                }
-                            }
-                            .padding(20)
-                        }
-                        .background(Color(uiColor: .systemGroupedBackground))
-                    }
-                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 58)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .monoCard()
         }
 
         /// 配置行：当前配置名 + 编辑源码 + 导入/新增
@@ -648,60 +565,65 @@
                         profileListExpanded.toggle()
                     }
                 } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "doc.text.fill")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: "配置")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(verbatim: "\(current?.name ?? "无") · 点这里切换/删除配置文件")
-                                .font(.caption)
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 24))
+                            .frame(width: 48, height: 48)
+                            .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: "当前配置")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                            Text(verbatim: current?.name ?? "选择配置")
+                                .font(.headline)
+                                .lineLimit(2)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.body.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(profileListExpanded ? 180 : 0))
+                            .rotationEffect(.degrees(profileListExpanded ? 90 : 0))
                     }
+                    .frame(minHeight: 48)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-
+                .accessibilityIdentifier("home.profile")
+                .accessibilityHint("展开配置列表，可切换、编辑或导入配置")
                 if profileListExpanded {
                     VStack(spacing: 8) {
                         ForEach(dashboardViewModel.profileList, id: \.id) { item in
-                            profileRow(item)
+                            WithPerceptionTracking { profileRow(item) }
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-                HStack(spacing: 10) {
-                    Button {
-                        profileToEdit = current?.origin
-                    } label: {
-                        Label("编辑源码", systemImage: "chevron.left.forwardslash.chevron.right")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                    HStack(spacing: 10) {
+                        Button {
+                            profileToEdit = current?.origin
+                        } label: {
+                            Label("编辑源码", systemImage: "chevron.left.forwardslash.chevron.right")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(current == nil)
+                        Button {
+                            showNewProfile = true
+                        } label: {
+                            Label("导入配置", systemImage: "plus.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(current == nil)
-                    Button {
-                        showNewProfile = true
-                    } label: {
-                        Label("导入配置", systemImage: "plus.circle")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.bordered)
                 }
             }
-            .padding(16)
-            .glassCard(cornerRadius: 18)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .monoCard(cornerRadius: 18)
         }
 
         private var importButton: some View {
@@ -714,17 +636,6 @@
                     .padding(.vertical, 14)
             }
             .buttonStyle(.borderedProminent)
-        }
-
-        private func emptyText(_ text: String) -> some View {
-            Text(verbatim: text)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .padding(.horizontal, 12)
-                .glassCard(cornerRadius: 16)
         }
 
         /// 下拉式节点选择：默认只显示当前节点一行，点开才列出全部节点，选完自动收起
@@ -777,7 +688,7 @@
                             VStack(alignment: .trailing, spacing: 1) {
                                 Text(verbatim: "\(selectedItem.urlTestDelay)")
                                     .font(.headline.monospacedDigit())
-                                    .foregroundStyle(selectedItem.delayColor)
+                                    .foregroundStyle(.secondary)
                                 Text(verbatim: "ms")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -793,10 +704,10 @@
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .glassCard(cornerRadius: 18)
+                .monoCard(cornerRadius: 18)
                 .overlay(
                     RoundedRectangle(cornerRadius: 18)
-                        .strokeBorder(isExpanded ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                        .strokeBorder(isExpanded ? Color.primary : Color.clear, lineWidth: 1.5)
                 )
                 if isExpanded {
                     VStack(spacing: 10) {
@@ -836,7 +747,7 @@
                         VStack(alignment: .trailing, spacing: 1) {
                             Text(verbatim: "\(item.urlTestDelay)")
                                 .font(.headline.monospacedDigit())
-                                .foregroundStyle(item.delayColor)
+                                .foregroundStyle(.secondary)
                             Text(verbatim: "ms")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -846,7 +757,7 @@
                             .foregroundStyle(.secondary)
                     }
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(Color.primary)
                         .opacity(isSelected ? 1 : 0)
                 }
                 .padding(.horizontal, 16)
@@ -854,10 +765,10 @@
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .glassCard(cornerRadius: 18)
+            .monoCard(cornerRadius: 18)
             .overlay(
                 RoundedRectangle(cornerRadius: 18)
-                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                    .strokeBorder(isSelected ? Color.primary : Color.clear, lineWidth: 1.5)
             )
             .animation(.easeOut(duration: 0.12), value: isSelected)
             .contextMenu {
@@ -871,7 +782,7 @@
 
         // MARK: - 开关动作（与原 StartStopButton 相同路径）
 
-        /// 配置行：左滑露出红色删除按钮，长按也有删除菜单
+        /// 配置行：左滑露出删除按钮，长按也有删除菜单
         private func profileRow(_ item: Library.ProfilePreview) -> some View {
             let offset = swipeOffsets[item.id] ?? 0
             return ZStack(alignment: .trailing) {
@@ -884,7 +795,7 @@
                         .frame(width: 72)
                         .frame(maxHeight: .infinity)
                 }
-                .background(Color.red, in: RoundedRectangle(cornerRadius: 14))
+                .background(Color(white: 0.19), in: RoundedRectangle(cornerRadius: 14))
                 .opacity(offset == 0 ? 0 : 1)
                 Button {
                     if offset == 0 {
@@ -902,7 +813,7 @@
                             .lineLimit(1)
                         Spacer()
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(Color.primary)
                             .opacity(item.id == dashboardViewModel.selectedProfileID ? 1 : 0)
                     }
                     .padding(.horizontal, 14)
@@ -910,7 +821,7 @@
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .glassCard(cornerRadius: 14)
+                .monoCard(cornerRadius: 14)
                 .offset(x: offset)
                 .gesture(
                     DragGesture(minimumDistance: 24)
@@ -1000,6 +911,7 @@
                 profileListExpanded = false
             }
             guard item.id != dashboardViewModel.selectedProfileID, let profile else { return }
+            overviewViewModel.reasserting = true
             dashboardViewModel.selectedProfileID = item.id
             Task {
                 await overviewViewModel.switchProfile(item.id, profile: profile, environments: environments)
@@ -1007,9 +919,11 @@
         }
 
         private func toggleConnection() {
-            guard let profile else { return }
-            let target = !(status?.isConnected ?? false)
-            Task {
+            guard !powerDisabled, let profile else { return }
+            let target = !profile.status.isConnected
+            isChanging = true
+            Task { @MainActor in
+                defer { isChanging = false }
                 await switchProfile(profile, target)
             }
         }
@@ -1031,32 +945,241 @@
         }
     }
 
-    /// 玻璃质感卡片：iOS 26 用系统 Liquid Glass，旧系统用白底+细边+轻阴影
-    private struct GlassCardModifier: ViewModifier {
-        let cornerRadius: CGFloat
-        @Environment(\.colorScheme) private var colorScheme
+    private enum HomePalette {
+        static let canvas = Color(uiColor: UIColor { traits in
+            UIColor(white: traits.userInterfaceStyle == .dark ? 0.055 : 0.943, alpha: 1)
+        })
+        static let surface = Color(uiColor: UIColor { traits in
+            UIColor(white: traits.userInterfaceStyle == .dark ? 0.12 : 1, alpha: 1)
+        })
+    }
 
-        func body(content: Content) -> some View {
-            if #available(iOS 26.0, *) {
-                content.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-            } else {
-                content
-                    .background(
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .fill(colorScheme == .dark ? Color(white: 0.13) : Color.white)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius)
-                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 4)
+    private extension View {
+        func monoCard(cornerRadius: CGFloat = 18) -> some View {
+            self.frame(maxWidth: .infinity, alignment: .leading)
+                .background(HomePalette.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.045), lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.035), radius: 3, y: 2)
+        }
+    }
+
+    private struct HomeServiceLabel: View {
+        @Environment(\.colorScheme) private var scheme
+        let status: NEVPNStatus
+        let isChanging: Bool
+        let needsProfile: Bool
+
+        var body: some View {
+            ZStack {
+                Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                Circle().strokeBorder(Color.primary.opacity(0.19), lineWidth: 0.75)
+                    .padding(7)
+                Circle()
+                    .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.03)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(scheme == .dark ? 0.45 : 0.12)))
+                    .shadow(color: .black.opacity(0.18), radius: 5, y: 3)
+                    .padding(14)
+                if isChanging || status == .disconnecting {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: status.isConnected ? "stop.fill" : "play.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .offset(x: status.isConnected ? 0 : 1.5)
+                }
+            }
+            .frame(width: 100, height: 100)
+            .contentShape(Circle())
+            .opacity((needsProfile && !status.isConnected) || status == .invalid ? 0.42 : 1)
+        }
+    }
+
+    // Draw the lines outside the button's hit region. They never obscure the icon.
+    private struct HomeWave: View {
+        var body: some View {
+            GeometryReader { proxy in
+                Canvas { context, size in
+                    for index in -5 ... 5 {
+                        let amplitude = CGFloat(index) * 2.25
+                        let center = size.height / 2
+                        var line = Path()
+                        line.move(to: CGPoint(x: 0, y: center + amplitude))
+                        line.addCurve(
+                            to: CGPoint(x: size.width, y: center + amplitude),
+                            control1: CGPoint(x: size.width * 0.32, y: center - amplitude * 1.45),
+                            control2: CGPoint(x: size.width * 0.68, y: center - amplitude * 1.45)
+                        )
+                        context.stroke(line, with: .color(Color.primary.opacity(0.13)), lineWidth: 0.55)
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
         }
     }
 
-    private extension View {
-        func glassCard(cornerRadius: CGFloat) -> some View {
-            modifier(GlassCardModifier(cornerRadius: cornerRadius))
+    @MainActor
+    private struct HomeTrafficPanel: View {
+        @EnvironmentModel private var client: Library.CommandClient
+        @Environment(\.dynamicTypeSize) private var textSize
+        @State private var showTotals = false
+        private let cards: [DashboardCard] = [.downloadTraffic, .uploadTraffic]
+        let connected: Bool
+
+        private var hasData: Bool {
+            connected && client.isConnected && client.status?.trafficAvailable == true
+        }
+
+        private func metric(_ direction: DashboardCard) -> some View {
+            let down = direction == .downloadTraffic
+            let speed: Double?
+            if !connected {
+                speed = 0
+            } else if hasData, let status = client.status {
+                speed = Double(down ? status.downlink : status.uplink)
+            } else {
+                speed = nil
+            }
+            let parts = Self.units(speed)
+            return VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: down ? "arrow.down" : "arrow.up")
+                        .font(.headline.bold())
+                        .foregroundColor(down ? .primary : .secondary)
+                        .accessibilityHidden(true)
+                    Text(down ? LocalizedStringKey("Download") : LocalizedStringKey("Upload"))
+                        .font(.subheadline.weight(.medium))
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(verbatim: parts.number)
+                        .font(.title.bold()).monospacedDigit()
+                    Text(verbatim: parts.unit)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.67)
+                if showTotals, hasData, let status = client.status {
+                    Text(verbatim: formatBytes(down ? status.downlinkTotal : status.uplinkTotal))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        private static func units(_ speed: Double?) -> (number: String, unit: String) {
+            guard let speed, speed.isFinite else { return ("—", "") }
+            guard speed > 0 else { return ("0", "KB/s") }
+            let labels = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"]
+            var value = speed
+            var index = 0
+            while value >= 1000 && index < labels.count - 1 {
+                index += 1
+                value /= 1000
+            }
+            let digits = index == 0 || value >= 100 ? 0 : (value >= 10 ? 1 : 2)
+            return (String(format: "%.*f", digits, value), labels[index])
+        }
+
+        @ViewBuilder private var metrics: some View {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(cards) { card in
+                        WithPerceptionTracking { metric(card) }
+                    }
+                }
+            } else {
+                HStack(spacing: 14) {
+                    if let first = cards.first {
+                        metric(first)
+                    }
+                    if cards.count > 1 {
+                        Divider().frame(height: 56)
+                        metric(cards[1])
+                    }
+                }
+            }
+        }
+
+        var body: some View {
+            WithPerceptionTracking {
+                let available = hasData
+                let download = available && cards.contains(.downloadTraffic) ? client.downlinkHistory : []
+                let upload = available && cards.contains(.uploadTraffic) ? client.uplinkHistory : []
+                VStack(spacing: 0) {
+                    Button {
+                        if available { showTotals.toggle() }
+                    } label: {
+                        VStack(spacing: 14) {
+                            metrics.padding(.horizontal, 6)
+                            HomeTrafficGraph(download: download, upload: upload)
+                                .frame(height: cards.count > 1 ? 120 : 66)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 18)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text(verbatim: "轻点查看累计流量"))
+                }
+                .padding(.horizontal, 14)
+                .onChangeCompat(of: connected) { if !$0 { showTotals = false } }
+            }
+        }
+    }
+
+    private struct HomeTrafficGraph: View {
+        let download: [CGFloat]
+        let upload: [CGFloat]
+
+        var body: some View {
+            Canvas { context, size in
+                let peak = max(download.max() ?? 0, upload.max() ?? 0)
+                guard peak > 0, peak.isFinite else {
+                    var baseline = Path()
+                    baseline.move(to: CGPoint(x: 0, y: size.height / 2))
+                    baseline.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+                    context.stroke(baseline, with: .color(.secondary), lineWidth: 1)
+                    return
+                }
+                // Both series use the same scale and the real 30-sample command history.
+                draw(download, color: .primary, peak: peak, size: size, context: &context)
+                draw(upload, color: .gray, peak: peak, size: size, context: &context)
+            }
+        }
+
+        private func draw(_ data: [CGFloat], color: Color, peak: CGFloat, size: CGSize,
+                          context: inout GraphicsContext) {
+            guard data.count > 1 else { return }
+            let step = size.width / CGFloat(data.count - 1)
+            let floorY = size.height - 3
+            var curve = Path()
+            var previous = CGPoint.zero
+            for (index, sample) in data.enumerated() {
+                let level = sample.isFinite ? min(1, max(0, sample / peak)) : 0
+                let next = CGPoint(x: CGFloat(index) * step, y: floorY - level * (size.height - 10))
+                if index == 0 {
+                    curve.move(to: next)
+                } else {
+                    let mid = (previous.x + next.x) / 2
+                    curve.addCurve(to: next, control1: CGPoint(x: mid, y: previous.y),
+                                   control2: CGPoint(x: mid, y: next.y))
+                }
+                previous = next
+            }
+            var area = curve
+            area.addLine(to: CGPoint(x: size.width, y: size.height))
+            area.addLine(to: CGPoint(x: 0, y: size.height))
+            area.closeSubpath()
+            let gradient = Gradient(colors: [color.opacity(0.17), color.opacity(0.012)])
+            context.fill(area, with: .linearGradient(gradient, startPoint: .zero,
+                                                    endPoint: CGPoint(x: 0, y: size.height)))
+            context.stroke(curve, with: .color(color),
+                           style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
         }
     }
 #endif
