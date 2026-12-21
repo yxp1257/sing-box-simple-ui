@@ -1,7 +1,7 @@
 import ApplicationLibrary
 import Libbox
-import Library
 import NetworkExtension
+import Library
 import Perception
 import SwiftUI
 
@@ -40,7 +40,7 @@ struct MainView: View {
 
     private var tabViewContent: some View {
         let toolsBadgeCount = environments.toolsBadgeCount + sendManager.failedSessionCount
-        let accessory = accessoryInset
+        let accessory = remoteAccessory
         return TabView(selection: $selection) {
             ForEach(NavigationPage.tabPages, id: \.self) { page in
                 NavigationStackCompat {
@@ -120,8 +120,10 @@ struct MainView: View {
                             ToolbarSpacer(.fixed, placement: .topBarLeading)
                         }
                     }
-                    ToolbarItem(placement: .topBarLeading) {
-                        serviceToolbarItem
+                    if environments.remoteServer != nil {
+                        ToolbarItem(placement: .topBarLeading) {
+                            remoteDisconnectButton
+                        }
                     }
                 }
         }
@@ -136,21 +138,16 @@ struct MainView: View {
         }
     }
 
-    @ViewBuilder
-    private var serviceToolbarItem: some View {
-        if environments.remoteServer != nil {
-            Button {
-                environments.exitRemoteControl()
-            } label: {
-                HStack(spacing: 8) {
-                    RemoteUptimeText(commandClient: environments.commandClient)
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                }
+    private var remoteDisconnectButton: some View {
+        Button {
+            environments.exitRemoteControl()
+        } label: {
+            HStack(spacing: 8) {
+                RemoteUptimeText(commandClient: environments.commandClient)
+                Image(systemName: "antenna.radiowaves.left.and.right.slash")
             }
-            .accessibilityLabel("Disconnect")
-        } else {
-            StartStopButton(showsRuntimeDuration: true)
         }
+        .accessibilityLabel("Disconnect")
     }
 
     private func reloadRemoteServers() async {
@@ -175,7 +172,7 @@ struct MainView: View {
 
     var body: some View {
         WithPerceptionTracking {
-            if Variant.screenshotMode {
+            if Variant.screenshotMode, !Foundation.ProcessInfo.processInfo.arguments.contains("-DashboardUITest") {
                 mainBody.preferredColorScheme(.dark)
             } else {
                 mainBody
@@ -200,11 +197,16 @@ struct MainView: View {
                     }
                 }
             }
-        // 所有页面都不再叠加底部状态条/小开关：首页有大开关，其它页也不需要重复开关和遮挡
         if page == .logs {
-            content.navigationBarTitleDisplayMode(.inline)
+            TabAccessoryContainer(
+                content: content.navigationBarTitleDisplayMode(.inline),
+                accessory: accessory
+            )
         } else {
-            content
+            TabAccessoryContainer(
+                content: content,
+                accessory: accessory
+            )
         }
     }
 
@@ -230,37 +232,10 @@ struct MainView: View {
     }
 
     @ViewBuilder
-    private var accessoryInset: some View {
+    private var remoteAccessory: some View {
         if environments.remoteServer != nil {
             remoteStatusBarPill
-        } else if let profile = environments.extensionProfile, !environments.extensionProfileLoading, !environments.emptyProfiles {
-            AccessoryInset(profile: profile) {
-                statusBarPill
-            } fab: {
-                fabInset
-            }
         }
-    }
-
-    private var fabInset: some View {
-        HStack {
-            Spacer()
-            FABStartButton()
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-    }
-
-    private var statusBarPill: some View {
-        bottomAccessoryContent
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .modifier(AccessoryPillBackgroundModifier(cornerRadius: 22))
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
     }
 
     private var remoteStatusBarPill: some View {
@@ -334,28 +309,6 @@ struct MainView: View {
                 content.background(.bar, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
         }
-    }
-
-    private var bottomAccessoryContent: some View {
-        HStack(spacing: 12) {
-            if let profile = environments.extensionProfile {
-                StatusText(profile: profile)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            }
-            NavigationButtonsView(
-                showGroupsButton: buttonState.showGroupsButton,
-                showConnectionsButton: buttonState.showConnectionsButton,
-                groupsCount: buttonState.groupsCount,
-                connectionsCount: buttonState.connectionsCount,
-                onGroupsTap: { showGroups = true },
-                onConnectionsTap: { showConnections = true }
-            )
-            Divider()
-            StartStopButton(showsRuntimeDuration: true)
-        }
-        .padding(.horizontal)
-        .tint(.primary)
-        .buttonStyle(BarItemButtonStyle())
     }
 
     private struct BarItemButtonStyle: ButtonStyle {
@@ -449,100 +402,6 @@ struct MainView: View {
         static var defaultValue: CGFloat = 0
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
             value = max(value, nextValue())
-        }
-    }
-
-    private struct AccessoryInset<StatusBar: View, FAB: View>: View {
-        let profile: ExtensionProfile
-        @ViewBuilder let statusBar: () -> StatusBar
-        @ViewBuilder let fab: () -> FAB
-
-        var body: some View {
-            WithPerceptionTracking {
-                ZStack(alignment: .bottomTrailing) {
-                    if profile.status == .disconnected {
-                        fab()
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else {
-                        statusBar()
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: profile.status)
-            }
-        }
-    }
-
-    private struct FABStartButton: View {
-        @EnvironmentModel private var environments: ExtensionEnvironments
-        @State private var alert: AlertState?
-
-        var body: some View {
-            WithPerceptionTracking {
-                Button {
-                    guard let profile = environments.extensionProfile else { return }
-                    Task {
-                        do {
-                            try await profile.start()
-                        } catch {
-                            alert = AlertState(action: "start service", error: error)
-                        }
-                    }
-                } label: {
-                    Label("Start", systemImage: "play.fill")
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 56, height: 56)
-                        .modifier(FABBackgroundModifier())
-                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(environments.extensionProfile == nil || environments.emptyProfiles)
-                .alert($alert)
-            }
-        }
-
-        private struct FABBackgroundModifier: ViewModifier {
-            func body(content: Content) -> some View {
-                if #available(iOS 26.0, *), !Variant.debugNoIOS26 {
-                    content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                } else {
-                    content.background(.bar, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-            }
-        }
-    }
-
-    private struct StatusText: View {
-        let profile: ExtensionProfile
-
-        var body: some View {
-            WithPerceptionTracking {
-                statusText
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-        }
-
-        private var statusText: Text {
-            switch profile.status {
-            case .disconnected:
-                return Text("Stopped")
-            case .connecting:
-                return Text("Starting")
-            case .connected:
-                return Text("Started")
-            case .reasserting:
-                return Text("Reasserting")
-            case .disconnecting:
-                return Text("Stopping")
-            default:
-                return Text("Unknown")
-                    .foregroundColor(.red)
-            }
         }
     }
 
