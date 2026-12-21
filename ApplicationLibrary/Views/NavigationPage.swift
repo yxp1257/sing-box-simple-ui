@@ -60,7 +60,7 @@ public extension NavigationPage {
         switch self {
         case .dashboard:
             #if os(iOS)
-                return "连接"
+                return "仪表盘"
             #else
                 return String(localized: "Dashboard")
             #endif
@@ -83,7 +83,7 @@ public extension NavigationPage {
         switch self {
         case .dashboard:
             #if os(iOS)
-                return "power.circle.fill"
+                return "square.grid.2x2.fill"
             #else
                 return "text.and.command.macwindow"
             #endif
@@ -94,11 +94,23 @@ public extension NavigationPage {
                 return "list.bullet.rectangle.portrait.fill"
         #endif
         case .logs:
-            return "list.bullet.rectangle"
+            #if os(iOS)
+                return "list.bullet"
+            #else
+                return "list.bullet.rectangle"
+            #endif
         case .tools:
-            return "terminal.fill"
+            #if os(iOS)
+                return "terminal"
+            #else
+                return "terminal.fill"
+            #endif
         case .settings:
-            return "gear.circle.fill"
+            #if os(iOS)
+                return "gearshape"
+            #else
+                return "gear.circle.fill"
+            #endif
         }
     }
 
