@@ -174,7 +174,11 @@ public struct SettingView: View {
                 #if !os(tvOS)
                     Tabs.packetTunnel.navigationLink
                 #endif
+                Tabs.onDemandRules.navigationLink
                 Tabs.profileOverride.navigationLink
+                #if !os(tvOS)
+                    remoteControlLink
+                #endif
                 #if JAILBREAK
                     FormNavigationLink {
                         JailbreakView()
@@ -183,9 +187,39 @@ public struct SettingView: View {
                     }
                 #endif
             }
-            Section("About") {
-                FormTextItem("Version", Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-            }
+            #if !os(tvOS)
+                Section("About") {
+                    let language = Bundle.main.preferredLocalizations.first ?? "en"
+                    let documentation = URL(string: "https://sing-box.sagernet.org/\(language)/docs/")!
+                    FormLink(destination: documentation) {
+                        Label("Documentation", systemImage: "doc.on.doc.fill")
+                    }
+                    .contextMenu {
+                        Link(destination: documentation.appendingPathComponent("changelog", isDirectory: true)) {
+                            Text("Changelog")
+                        }
+                        Link(destination: documentation.appendingPathComponent("configuration", isDirectory: true)) {
+                            Text("Configuration")
+                        }
+                    }
+                    FormLink(destination: URL(string: String("https://github.com/SagerNet/sing-box"))!) {
+                        Label("Source Code", systemImage: "pills.fill")
+                    }
+                    .contextMenu {
+                        Link(destination: URL(string: String("https://github.com/SagerNet/sing-box/releases"))!) {
+                            Text("Releases")
+                        }
+                    }
+                    RequestReviewButton {
+                        Label("Rate on the App Store", systemImage: "text.bubble.fill")
+                    }
+                    #if os(macOS)
+                        if Variant.useSystemExtension {
+                            Tabs.sponsors.navigationLink
+                        }
+                    #endif
+                }
+            #endif
         }
         #if os(macOS)
         .formNavigationDestination(for: SettingsPage.self) { page in
