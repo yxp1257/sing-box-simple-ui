@@ -541,13 +541,13 @@
             }
         }
 
-        /// 延迟一列：数字在上、ms 在下；300ms 内绿色，超过黄色
+        /// 延迟一列：数字在上、ms 在下；500ms 以下绿色，500 以上黄色
         private func delayColor(_ delay: UInt16) -> Color {
-            delay <= 300 ? .green : .yellow
+            delay < 500 ? .green : .yellow
         }
 
         private func delayColumn(_ delay: UInt16) -> some View {
-            VStack(alignment: .trailing, spacing: 1) {
+            VStack(alignment: .center, spacing: 0) {
                 Text(verbatim: "\(delay)")
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(delayColor(delay))
@@ -1031,7 +1031,7 @@
                             control2: CGPoint(x: size.width * 0.68, y: center - amplitude * 1.45)
                         )
                         let fade = 1 - abs(CGFloat(index)) / 7
-                        context.stroke(line, with: .color(Color.primary.opacity(0.13 * fade * (connected ? 1.6 : 1))), lineWidth: 0.55)
+                        context.stroke(line, with: .color(Color.primary.opacity(0.6 * fade)), lineWidth: 1.7)
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
