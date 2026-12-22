@@ -1036,10 +1036,10 @@
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            .onAppear { spread = connected ? 2.4 : 1 }
+            .onAppear { spread = connected ? 1.55 : 1 }
             .onChangeCompat(of: connected) { value in
                 withAnimation(.easeInOut(duration: 0.9)) {
-                    spread = value ? 2.4 : 1
+                    spread = value ? 1.55 : 1
                 }
             }
         }
