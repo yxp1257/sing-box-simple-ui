@@ -12,6 +12,8 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
     private var reportTransferServer: ReportTransferServer?
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // Allow the diagnostic view to launch without opening the shared database.
+        guard LaunchCheck.problem == nil else { return true }
         prepareCrashSignalHandlers()
         NativeCrashReporter.installForCurrentProcess()
         reinstallCrashSignalHandlers()
