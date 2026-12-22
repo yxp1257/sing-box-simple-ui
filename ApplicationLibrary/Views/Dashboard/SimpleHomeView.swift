@@ -19,6 +19,7 @@
         @State private var isStarting = false
         @State private var isChanging = false
         @Environment(\.horizontalSizeClass) private var sizeClass
+        @Environment(\.dynamicTypeSize) private var textSize
         @AppStorage("monoShowTraffic") private var showTraffic = true
         @State private var clashMode = ""
         /// 已展开的节点分组（默认全部收起，只显示当前节点一行）
@@ -29,10 +30,10 @@
         @State private var showGroupsSheet = false
         @State private var showConnections = false
         @State private var showModuleSettings = false
-        @AppStorage("homeModuleConnections") private var showConnectionsModule = false
-        @AppStorage("homeModuleProxyTun") private var showProxyTunModule = false
-        @AppStorage("homeModuleMode") private var showModeModule = false
-        @AppStorage("homeModuleNode") private var showNodeModule = false
+        @AppStorage("homeModuleConnections") private var showConnectionsModule = true
+        @AppStorage("homeModuleProxyTun") private var showProxyTunModule = true
+        @AppStorage("homeModuleMode") private var showModeModule = true
+        @AppStorage("homeModuleNode") private var showNodeModule = true
         @State private var swipeOffsets: [Int64: CGFloat] = [:]
         @State private var tunEnabled = true
         @State private var renameTarget: Library.ProfilePreview?
@@ -170,18 +171,22 @@
             groupViewModel.groups.first(where: { $0.selectable }) ?? groupViewModel.groups.first
         }
 
-        private var currentItem: Library.OutboundGroupItem? {
-            guard let group = currentGroup else { return nil }
-            return group.items.first(where: { $0.tag == group.selected })
-        }
-
         // MARK: - 页面
 
         private var homeContent: some View {
             ScrollView {
-                VStack(spacing: 13) {
+                VStack(spacing: 10) {
                     header
-                    serviceControl.padding(.bottom, 5)
+                    serviceControl
+                    if showTraffic || showConnectionsModule { trafficCard }
+                    if showProxyTunModule { proxyTunRow }
+                    if showModeModule, isConnected, environments.commandClient.isConnected,
+                       !environments.commandClient.clashModeList.isEmpty {
+                        modePicker
+                    }
+                    if showNodeModule, isConnected, let group = currentGroup {
+                        nodeSummary(group)
+                    }
                     if environments.extensionProfileLoading || dashboardViewModel.isLoading {
                         ProgressView().frame(minHeight: 72)
                     } else if profile == nil {
@@ -194,19 +199,10 @@
                         configSection
                             .disabled(status?.isSwitchable != true || overviewViewModel.reasserting || isChanging)
                     }
-                    trafficCard
-                    if showConnectionsModule, isConnected { connectionsRow }
-                    if showProxyTunModule { proxyTunRow }
-                    if showModeModule, isConnected, environments.commandClient.clashModeList.count > 1 {
-                        modePicker
-                    }
-                    if showNodeModule, isConnected, let item = currentItem {
-                        nodeSummary(item)
-                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
-                .padding(.bottom, 28)
+                .padding(.bottom, 14)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
@@ -217,10 +213,10 @@
                 NavigationSheet(title: "首页模块") {
                     Form {
                         Toggle("实时流量", isOn: $showTraffic)
-                        Toggle("连接数", isOn: $showConnectionsModule)
+                        Toggle("连接（入站 / 出站）", isOn: $showConnectionsModule)
                         Toggle("系统代理 / 虚拟网卡", isOn: $showProxyTunModule)
                         Toggle("规则模式", isOn: $showModeModule)
-                        Toggle("当前节点", isOn: $showNodeModule)
+                        Toggle("分组（当前节点）", isOn: $showNodeModule)
                     }
                     .tint(.primary)
                 }
@@ -348,47 +344,17 @@
         }
 
         private var trafficCard: some View {
-            let available = isConnected && environments.commandClient.isConnected
-            let hasGroups = available && !groupViewModel.groups.isEmpty
-            return VStack(spacing: 0) {
+            VStack(spacing: 0) {
                 if showTraffic {
                     HomeTrafficPanel(connected: isConnected)
                         .environmentModel(environments.commandClient)
-                    Divider().padding(.horizontal, 14)
                 }
-                HStack(spacing: 12) {
-                    shortcut("分组", symbol: "square.3.layers.3d", identifier: "home.groups", enabled: hasGroups) {
-                        showGroupsSheet = true
-                    }
-                    Divider().frame(height: 24)
-                    shortcut("连接", symbol: "link", identifier: "home.connections", enabled: available) {
-                        showConnections = true
-                    }
+                if showConnectionsModule {
+                    if showTraffic { Divider().padding(.horizontal, 14) }
+                    connectionsRow
                 }
-                .padding(.horizontal, 16)
             }
             .monoCard()
-        }
-
-        private func shortcut(_ title: String, symbol: String, identifier: String,
-                              enabled: Bool, action: @escaping () -> Void) -> some View {
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    Image(systemName: symbol).foregroundStyle(.secondary)
-                    Text(verbatim: title).font(.body.weight(.medium))
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(verbatim: title))
-            .accessibilityIdentifier(identifier)
-            .disabled(!enabled)
-            .opacity(enabled ? 1 : 0.58)
         }
 
         /// 系统代理（左）/ 虚拟网卡（右）一行开关，位于统计下方、规则模式上方
@@ -427,49 +393,73 @@
         }
 
         private func toggleCell(title: String, isOn: Binding<Bool>) -> some View {
-            HStack {
+            HStack(spacing: 4) {
                 Text(verbatim: title)
                     .font(.subheadline.weight(.semibold))
-                Spacer()
-                Toggle("", isOn: isOn)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                Toggle(isOn: isOn) { Text(verbatim: title) }
                     .labelsHidden()
+                    .tint(.primary)
             }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 54)
             .monoCard(cornerRadius: 16)
         }
 
-        /// 入站/出站连接数（原版 Connections 卡），点开看连接列表
+        /// 同一行承载连接统计与明细入口，未连接时不展示上一轮的统计。
         private var connectionsRow: some View {
-            Button {
+            let ready = isConnected && environments.commandClient.isConnected
+            let snapshot = ready ? environments.commandClient.status : nil
+            let missing = isConnected ? "—" : "0"
+            let inbound = snapshot.map { String($0.connectionsIn) } ?? missing
+            let outbound = snapshot.map { String($0.connectionsOut) } ?? missing
+            return Button {
                 showConnections = true
             } label: {
-                HStack(spacing: 0) {
-                    connectionCell(title: "入站连接", count: environments.commandClient.status.map { "\($0.connectionsIn)" })
-                    Divider()
-                        .frame(height: 28)
-                    connectionCell(title: "出站连接", count: environments.commandClient.status.map { "\($0.connectionsOut)" })
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("连接", systemImage: "link")
+                            .font(.headline)
+                        if textSize.isAccessibilitySize {
+                            Text(verbatim: "入站 \(inbound)\n出站 \(outbound)")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if !textSize.isAccessibilitySize {
+                        HStack(spacing: 12) {
+                            Text(verbatim: "入站 \(inbound)")
+                            Divider().frame(height: 16)
+                            Text(verbatim: "出站 \(outbound)")
+                        }
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .padding(.trailing, 14)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    }
+                    if ready { disclosureChevron }
                 }
-                .frame(minHeight: 56, maxHeight: 56)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(minHeight: 46)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .monoCard(cornerRadius: 16)
+            .accessibilityIdentifier("home.connections")
+            .accessibilityLabel("连接")
+            .accessibilityValue(Text(verbatim: "入站 \(inbound)，出站 \(outbound)"))
+            .accessibilityHint("查看连接列表")
+            .disabled(!ready)
         }
 
-        private func connectionCell(title: String, count: String?) -> some View {
-            VStack(spacing: 1) {
-                Text(verbatim: count ?? "—")
-                    .font(.headline.monospacedDigit())
-                Text(verbatim: title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
+        private var disclosureChevron: some View {
+            Image(systemName: "chevron.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
         }
 
         // MARK: - 模式（clash 模式，配置提供才显示）
@@ -496,15 +486,15 @@
                     .buttonStyle(.plain)
                     .background {
                         if mode == clashMode {
-                            RoundedRectangle(cornerRadius: 12)
+                            Capsule()
                                 .fill(Color(white: 0.15))
                                 .shadow(color: Color.black.opacity(0.15), radius: 6, y: 3)
                         }
                     }
                 }
             }
-            .padding(4)
-            .frame(minHeight: 64, maxHeight: 64)
+            .padding(5)
+            .frame(minHeight: 46)
             .monoCard(cornerRadius: 16)
         }
 
@@ -533,26 +523,49 @@
 
         // MARK: - 节点列表
 
-        private func nodeSummary(_ item: Library.OutboundGroupItem) -> some View {
-            Button {
+        private func summaryLabel(symbol: String, title: String, value: String) -> some View {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 21))
+                    .frame(width: 40, height: 40)
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: value)
+                        .font(.headline)
+                        .lineLimit(2)
+                }
+            }
+        }
+
+        private func nodeSummary(_ group: Library.OutboundGroup) -> some View {
+            let item = group.items.first { $0.tag == group.selected }
+            let selected = group.selected.isEmpty ? "选择节点" : group.selected
+            return Button {
                 showGroupsSheet = true
             } label: {
-                HStack {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                    Text(verbatim: item.tag).font(.headline).lineLimit(1)
-                    Spacer()
-                    if item.urlTestDelay > 0 {
+                HStack(spacing: 10) {
+                    summaryLabel(symbol: "square.3.layers.3d", title: "分组", value: selected)
+                    Spacer(minLength: 2)
+                    if let item, item.urlTestDelay > 0 {
                         Text(verbatim: "\(item.urlTestDelay) ms")
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    disclosureChevron
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 58)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!environments.commandClient.isConnected)
+            .accessibilityIdentifier("home.groups")
+            .accessibilityHint("查看分组、切换节点或测速")
             .monoCard()
         }
 
@@ -566,26 +579,12 @@
                     }
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 24))
-                            .frame(width: 48, height: 48)
-                            .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: "当前配置")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Text(verbatim: current?.name ?? "选择配置")
-                                .font(.headline)
-                                .lineLimit(2)
-                        }
+                        summaryLabel(symbol: "doc.text", title: "配置", value: current?.name ?? "选择配置")
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.secondary)
+                        disclosureChevron
                             .rotationEffect(.degrees(profileListExpanded ? 90 : 0))
                     }
-                    .frame(minHeight: 48)
+                    .frame(minHeight: 40)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -622,7 +621,7 @@
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
             .monoCard(cornerRadius: 18)
         }
 
@@ -1114,14 +1113,14 @@
                     Button {
                         if available { showTotals.toggle() }
                     } label: {
-                        VStack(spacing: 14) {
+                        VStack(spacing: 8) {
                             metrics.padding(.horizontal, 6)
                             HomeTrafficGraph(download: download, upload: upload)
-                                .frame(height: cards.count > 1 ? 120 : 66)
+                                .frame(height: 76)
                                 .accessibilityHidden(true)
                         }
                         .contentShape(Rectangle())
-                        .padding(.vertical, 18)
+                        .padding(.vertical, 12)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint(Text(verbatim: "轻点查看累计流量"))
