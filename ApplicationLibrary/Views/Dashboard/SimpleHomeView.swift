@@ -303,7 +303,7 @@
                 .accessibilityIdentifier("home.toggle")
                 .frame(maxWidth: .infinity)
                 .background {
-                    HomeWave()
+                    HomeWave(connected: status == .connected)
                         .frame(height: 38)
                         .padding(.horizontal, -14)
                         .allowsHitTesting(false)
@@ -404,7 +404,7 @@
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, minHeight: 60, maxHeight: 60)
             .monoCard(cornerRadius: 16)
         }
 
@@ -494,7 +494,7 @@
                 }
             }
             .padding(5)
-            .frame(minHeight: 46)
+            .frame(minHeight: 60, maxHeight: 60)
             .monoCard(cornerRadius: 16)
         }
 
@@ -541,6 +541,23 @@
             }
         }
 
+        /// 延迟一列：数字在上、ms 在下；300ms 内绿色，超过黄色
+        private func delayColor(_ delay: UInt16) -> Color {
+            delay <= 300 ? .green : .yellow
+        }
+
+        private func delayColumn(_ delay: UInt16) -> some View {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(verbatim: "\(delay)")
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(delayColor(delay))
+                Text(verbatim: "ms")
+                    .font(.caption2)
+                    .foregroundStyle(delayColor(delay))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+
         private func nodeSummary(_ group: Library.OutboundGroup) -> some View {
             let item = group.items.first { $0.tag == group.selected }
             let selected = group.selected.isEmpty ? "选择节点" : group.selected
@@ -551,10 +568,7 @@
                     summaryLabel(symbol: "square.3.layers.3d", title: "分组", value: selected)
                     Spacer(minLength: 2)
                     if let item, item.urlTestDelay > 0 {
-                        Text(verbatim: "\(item.urlTestDelay) ms")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: true, vertical: false)
+                        delayColumn(item.urlTestDelay)
                     }
                     disclosureChevron
                 }
@@ -687,10 +701,10 @@
                             VStack(alignment: .trailing, spacing: 1) {
                                 Text(verbatim: "\(selectedItem.urlTestDelay)")
                                     .font(.headline.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(delayColor(selectedItem.urlTestDelay))
                                 Text(verbatim: "ms")
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(delayColor(selectedItem.urlTestDelay))
                             }
                         }
                         Image(systemName: "chevron.down")
@@ -746,10 +760,10 @@
                         VStack(alignment: .trailing, spacing: 1) {
                             Text(verbatim: "\(item.urlTestDelay)")
                                 .font(.headline.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(delayColor(item.urlTestDelay))
                             Text(verbatim: "ms")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(delayColor(item.urlTestDelay))
                         }
                     } else {
                         Text(verbatim: "—")
@@ -999,11 +1013,15 @@
 
     // Draw the lines outside the button's hit region. They never obscure the icon.
     private struct HomeWave: View {
+        let connected: Bool
+        @State private var spread: CGFloat = 1
+
         var body: some View {
             GeometryReader { proxy in
                 Canvas { context, size in
                     for index in -5 ... 5 {
-                        let amplitude = CGFloat(index) * 2.25
+                        // 未连接保持原样；连接后灰线向两边扩散开（振幅放大、线距拉开）
+                        let amplitude = CGFloat(index) * 2.25 * spread
                         let center = size.height / 2
                         var line = Path()
                         line.move(to: CGPoint(x: 0, y: center + amplitude))
@@ -1012,10 +1030,17 @@
                             control1: CGPoint(x: size.width * 0.32, y: center - amplitude * 1.45),
                             control2: CGPoint(x: size.width * 0.68, y: center - amplitude * 1.45)
                         )
-                        context.stroke(line, with: .color(Color.primary.opacity(0.13)), lineWidth: 0.55)
+                        let fade = 1 - abs(CGFloat(index)) / 7
+                        context.stroke(line, with: .color(Color.primary.opacity(0.13 * fade * (connected ? 1.6 : 1))), lineWidth: 0.55)
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
+            }
+            .onAppear { spread = connected ? 2.4 : 1 }
+            .onChangeCompat(of: connected) { value in
+                withAnimation(.easeInOut(duration: 0.9)) {
+                    spread = value ? 2.4 : 1
+                }
             }
         }
     }
