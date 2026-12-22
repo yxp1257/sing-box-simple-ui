@@ -1016,7 +1016,7 @@
                             control2: CGPoint(x: size.width * 0.68, y: center - amplitude * 1.45)
                         )
                         let fade = 1 - abs(CGFloat(index)) / 7
-                        context.stroke(line, with: .color(Color.primary.opacity(0.6 * fade)), lineWidth: 1.7)
+                        context.stroke(line, with: .color(Color.primary.opacity(0.55 * fade)), lineWidth: 0.7)
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
