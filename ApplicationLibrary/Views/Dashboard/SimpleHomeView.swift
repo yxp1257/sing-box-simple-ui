@@ -541,20 +541,15 @@
             }
         }
 
-        /// 延迟一列：数字在上、ms 在下；500ms 以下绿色，500 以上黄色
+        /// 延迟一行：数字后面跟 ms；500 以下绿色，500 以上黄色
         private func delayColor(_ delay: UInt16) -> Color {
             delay < 500 ? .green : .yellow
         }
 
         private func delayColumn(_ delay: UInt16) -> some View {
-            VStack(alignment: .center, spacing: 0) {
-                Text(verbatim: "\(delay)")
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(delayColor(delay))
-                Text(verbatim: "ms")
-                    .font(.caption2)
-                    .foregroundStyle(delayColor(delay))
-            }
+            Text(verbatim: "\(delay) ms")
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(delayColor(delay))
             .fixedSize(horizontal: true, vertical: false)
         }
 
@@ -698,14 +693,9 @@
                         }
                         Spacer(minLength: 8)
                         if let selectedItem, selectedItem.urlTestDelay > 0 {
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text(verbatim: "\(selectedItem.urlTestDelay)")
+                            Text(verbatim: "\(selectedItem.urlTestDelay) ms")
                                     .font(.headline.monospacedDigit())
                                     .foregroundStyle(delayColor(selectedItem.urlTestDelay))
-                                Text(verbatim: "ms")
-                                    .font(.caption2)
-                                    .foregroundStyle(delayColor(selectedItem.urlTestDelay))
-                            }
                         }
                         Image(systemName: "chevron.down")
                             .font(.subheadline.weight(.semibold))
@@ -757,14 +747,9 @@
                     }
                     Spacer(minLength: 8)
                     if item.urlTestDelay > 0 {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(verbatim: "\(item.urlTestDelay)")
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(delayColor(item.urlTestDelay))
-                            Text(verbatim: "ms")
-                                .font(.caption2)
-                                .foregroundStyle(delayColor(item.urlTestDelay))
-                        }
+                        Text(verbatim: "\(item.urlTestDelay) ms")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(delayColor(item.urlTestDelay))
                     } else {
                         Text(verbatim: "—")
                             .foregroundStyle(.secondary)
